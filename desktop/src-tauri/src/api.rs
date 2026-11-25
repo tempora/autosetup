@@ -4,22 +4,24 @@
 //! are the screen payloads from `pitwall::screens`; an error is a message.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use pitwall::chassis::CarClass;
 use pitwall::lmu::builds::format_recording_time;
 use pitwall::lmu::scales::{model_of, CarScales};
-use pitwall::lmu::svm::best_match;
-use pitwall::lmu::templates::{car_name, feel_text, lap_text, render, short_track, short_tracks, NAME, NOTES};
-use pitwall::lmu::writer::{write_proposal, MIN_TEMPLATE_SCORE};
+use pitwall::lmu::svm::{best_match, next_free_name, SvmFile};
+use pitwall::lmu::templates::{car_name, feel_text, file_safe, lap_text, render, short_track, short_tracks, NAME, NOTES};
+use pitwall::lmu::writer::{write_proposal, WriteError, MIN_TEMPLATE_SCORE};
 use pitwall::metrics::METRICS_VERSION;
 use pitwall::opt::solve::Toggles;
 use pitwall::opt::target::{FeelAxis, Sliders, RANGE_STEPS};
 use pitwall::screens::driver::profile;
 use pitwall::screens::history::{facts, lap_rows, session_stints, sessions, Session};
-use pitwall::screens::setup::{histograms, proposal, KerbFilter};
+use pitwall::screens::setup::{histograms, proposal, KerbFilter, ProposalPayload};
+use pitwall::setup::CarSetup;
 use pitwall::screens::trackmap::track_map;
-use pitwall::store::{Rating, Store};
+use pitwall::store::{Rating, Store, StoredStint};
 use pitwall::units::Degrees;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -100,8 +102,19 @@ pub fn call(app: &Arc<App>, path: &str, body: Option<Value>) -> Reply {
         }
         ("/api/lap", None) => lap(app, q.need("stint")?, q.need("seq")?),
         ("/api/proposal", None) => {
-            let saved = app.saved_setups();
-            to_json(proposal(&app.store(), &saved, q.need("stint")?, Toggles::default()).map_err(err)?.ok_or("no proposal for this stint")?)
+            let (saved, stint) = (app.saved_setups(), q.need("stint")?);
+            let store = app.store();
+            let p = proposal(&store, &saved, stint, Toggles::default()).map_err(err)?.ok_or("no proposal for this stint")?;
+            let mut out = to_json(&p)?;
+            // What writing would produce: the file name and garage notes, or why it cannot.
+            if !p.changes.is_empty() {
+                let d = draft(&store, &saved, &p, stint)?;
+                match &d.file {
+                    Ok(f) => out["target"] = json!({"file": f.file_name().map(|n| n.to_string_lossy().into_owned()), "notes": d.notes}),
+                    Err(why) => out["error"] = json!(why),
+                }
+            }
+            Ok(out)
         }
         ("/api/histograms", None) => {
             let kerbs = match q.get("kerbs").unwrap_or("off") {
@@ -343,24 +356,26 @@ fn about(app: &App) -> Reply {
               "database": app.db_path, "recordings": recordings, "laps": laps}))
 }
 
-/* Writes the proposal shown for `stint` next to its car's saved setup,
-   unless it changed since (its signature differs) or has no changes.  */
-fn write(app: &App, stint: i64, signature: &str) -> Reply {
-    let saved = app.saved_setups();
-    let store = app.store();
-    let p = proposal(&store, &saved, stint, Toggles::default()).map_err(err)?.ok_or("no proposal for this stint")?;
-    if p.signature != signature {
-        return Err("The proposal changed since it was shown; check it and write again.".into());
-    }
-    if p.changes.is_empty() {
-        return Err("Nothing to change".into());
-    }
-    let planned = store.plan_for(&file_of(&store, stint)?, Toggles::default()).map_err(err)?.ok_or("no proposal for this stint")?;
-    let base = &planned.base;
+// A proposal ready to write: the setup, its labels, the file it would get and its notes.
+struct Draft {
+    base: StoredStint,
+    proposed: CarSetup,
+    scales: CarScales,
+    name: String,
+    file_fields: HashMap<&'static str, String>,
+    notes: String,
+    // Where it would be written, or why it cannot be.
+    file: Result<PathBuf, String>,
+}
+
+fn draft(store: &Store, saved: &[SvmFile], p: &ProposalPayload, stint: i64) -> Result<Draft, String> {
+    let planned = store.plan_for(&file_of(store, stint)?, Toggles::default()).map_err(err)?.ok_or("no proposal for this stint")?;
+    let base = planned.base;
     let proposed = planned.proposal.setup_from(&base.meta.setup);
     let setups: Vec<_> = store.usable_stints().map_err(err)?.into_iter().filter(|s| s.signature == base.signature).collect();
-    let scales = CarScales::collect(setups.iter().map(|s| &s.meta.setup), &saved);
-    let model = best_match(&base.meta.setup, &saved, MIN_TEMPLATE_SCORE).and_then(|(_, f)| model_of(&f.vehicle_class()));
+    let scales = CarScales::collect(setups.iter().map(|s| &s.meta.setup), saved);
+    let template = best_match(&base.meta.setup, saved, MIN_TEMPLATE_SCORE).map(|(_, f)| f);
+    let model = template.and_then(|f| model_of(&f.vehicle_class()));
     let same_place: Vec<_> = setups.iter().filter(|s| s.meta.layout == base.meta.layout).collect();
     let number = same_place.iter().position(|s| s.id == base.id).map_or_else(String::new, |i| (i + 1).to_string());
     let best = base.usable().and_then(|m| lap_rows(m).into_iter().filter(|l| l.complete && !l.in_pits).map(|l| l.time).min_by(f64::total_cmp));
@@ -386,10 +401,36 @@ fn write(app: &App, stint: i64, signature: &str) -> Reply {
         ])
     };
     let templates: HashMap<String, String> = store.setting("templates").map_err(err)?.unwrap_or_default();
-    let name = templates.get("name").map_or(NAME, String::as_str);
+    let name = templates.get("name").map_or(NAME, String::as_str).to_string();
     let notes = render(templates.get("notes").map_or(NOTES, String::as_str), &fields(false));
-    let written = write_proposal(&saved, &base.meta.setup, &proposed, &scales, name, &fields(true), &notes).map_err(err)?;
-    store.record_written(base, &written, &proposed).map_err(err)?;
+    let file_fields = fields(true);
+    let file = match template.and_then(|f| f.path.as_ref()).and_then(|p| p.parent()) {
+        Some(folder) => Ok(next_free_name(folder, |n| {
+            let mut f = file_fields.clone();
+            f.insert("n", n.to_string());
+            file_safe(&render(&name, &f))
+        })),
+        None => Err(WriteError::NoTemplate.to_string()),
+    };
+    Ok(Draft { base, proposed, scales, name, file_fields, notes, file })
+}
+
+/* Writes the proposal shown for `stint` next to its car's saved setup,
+   unless it changed since (its signature differs) or has no changes.  */
+fn write(app: &App, stint: i64, signature: &str) -> Reply {
+    let saved = app.saved_setups();
+    let store = app.store();
+    let p = proposal(&store, &saved, stint, Toggles::default()).map_err(err)?.ok_or("no proposal for this stint")?;
+    if p.signature != signature {
+        return Err("The proposal changed since it was shown; check it and write again.".into());
+    }
+    if p.changes.is_empty() {
+        return Err("Nothing to change".into());
+    }
+    let d = draft(&store, &saved, &p, stint)?;
+    d.file.as_ref().map_err(String::clone)?;
+    let written = write_proposal(&saved, &d.base.meta.setup, &d.proposed, &d.scales, &d.name, &d.file_fields, &d.notes).map_err(err)?;
+    store.record_written(&d.base, &written, &d.proposed).map_err(err)?;
     Ok(json!({
         "file": written.path.file_name().map(|n| n.to_string_lossy().into_owned()),
         "folder": written.path.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()),

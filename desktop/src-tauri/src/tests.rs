@@ -108,7 +108,10 @@ fn every_route_answers_on_real_recordings() {
         assert_eq!(locked["locks"].as_array().unwrap().len(), keys.as_array().unwrap().len());
         assert!(call(&app, "/api/write", Some(json!({"stint": id, "signature": pr["signature"]}))).is_err(), "wrote a stale proposal");
         post(&app, "/api/locks", json!({"stint": id, "keys": keys, "locked": false}));
+        let preview = pr["target"]["file"].as_str().expect("a file-name preview, which the Write button needs").to_string();
+        assert!(pr["error"].is_null(), "{}", pr["error"]);
         let w = post(&app, "/api/write", json!({"stint": id, "signature": pr["signature"]}));
+        assert_eq!(w["file"], preview.as_str(), "written under another name than previewed");
         let written = PathBuf::from(w["path"].as_str().unwrap());
         println!("wrote {}", written.display());
         assert!(written.starts_with(paths.settings()) && written.is_file(), "{}", written.display());
