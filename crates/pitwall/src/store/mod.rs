@@ -487,19 +487,24 @@ impl Store {
     }
 
     pub fn fingerprint(&self, signature: &str) -> Result<Option<Fingerprint>, StoreError> {
-        let row = self
-            .conn
-            .query_row(
-                "select id, signature, car_name, layout, file_name, cells, locked_at from fingerprints
-                 where signature = ? and active order by id desc limit 1",
-                [signature],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get::<_, String>(5)?, r.get(6)?)),
-            )
-            .optional()?;
-        row.map(|(id, signature, car_name, layout, file_name, cells, locked_at)| {
+        Ok(self.query_fingerprints("where signature = ? and active order by id desc limit 1", &[signature])?.into_iter().next())
+    }
+
+    // Every car model's active fingerprint, newest first.
+    pub fn active_fingerprints(&self) -> Result<Vec<Fingerprint>, StoreError> {
+        self.query_fingerprints("where active order by id desc", &[])
+    }
+
+    fn query_fingerprints(&self, filter: &str, args: &[&str]) -> Result<Vec<Fingerprint>, StoreError> {
+        let mut stmt = self.conn.prepare(&format!("select id, signature, car_name, layout, file_name, cells, locked_at from fingerprints {filter}"))?;
+        let rows = stmt.query_map(::duckdb::params_from_iter(args), |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get::<_, String>(5)?, r.get(6)?))
+        })?;
+        rows.map(|row| {
+            let (id, signature, car_name, layout, file_name, cells, locked_at) = row?;
             Ok(Fingerprint { id, signature, car_name, layout, file_name, cells: serde_json::from_str(&cells)?, locked_at })
         })
-        .transpose()
+        .collect()
     }
 
     // Retires the car model's fingerprint; false when it had none.

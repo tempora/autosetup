@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/pitwall"]
+# The desktop app has its own lock file and target folder.
+exclude = ["desktop/src-tauri"]
 
 [workspace.package]
 version = "0.5.0-dev"

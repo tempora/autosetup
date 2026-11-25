@@ -47,6 +47,11 @@ pub fn car_name(model: &str) -> String {
     )
 }
 
+// (telemetry track name, short name) pairs.
+pub fn short_tracks() -> impl Iterator<Item = (&'static str, &'static str)> {
+    SHORT_TRACKS.iter().copied()
+}
+
 pub fn short_track(name: &str) -> &str {
     SHORT_TRACKS.iter().find(|(long, _)| *long == name).map_or(name, |(_, short)| short)
 }

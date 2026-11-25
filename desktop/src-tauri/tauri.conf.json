@@ -4,7 +4,7 @@
   "version": "0.4.2",
   "identifier": "dev.autosetup.desktop",
   "build": {
-    "frontendDist": "../splash"
+    "frontendDist": "../../web"
   },
   "app": {
     "windows": [
@@ -21,7 +21,8 @@
     ],
     "security": {
       "csp": null
-    }
+    },
+    "withGlobalTauri": true
   },
   "bundle": {
     "active": true,
@@ -34,9 +35,6 @@
       "icons/128x128@2x.png",
       "icons/icon.ico"
     ],
-    "resources": {
-      "../../build/autosetup-server/": "server/"
-    },
     "windows": {
       "nsis": {
         "installMode": "currentUser"

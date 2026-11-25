@@ -99,7 +99,7 @@ export const zoomAt = (f, sx, sy) => {
 
 // ---------- map drawing (canvas) ----------
 export function drawMap() {
- const g = LA.ctx, K = LA.K, G = LA.G, [W, H] = LA.wh; if (!g) return;
+ const g = LA.ctx, K = LA.K, G = LA.G, [W, H] = LA.wh; if (!g || !K.l3) return;  // colours not read yet (readK)
  g.clearRect(0, 0, W, H); g.lineCap = "round"; g.lineJoin = "round";
  if (!G) { $("cgap").textContent = ""; return; }
  const {P} = proj(), N = G.N, nL = G.nL, z = clamp(Math.sqrt(cam.s / LA.fitS), 1, 2.2);

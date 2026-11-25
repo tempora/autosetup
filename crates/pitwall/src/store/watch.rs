@@ -50,6 +50,11 @@ pub struct Watcher {
 }
 
 impl Watcher {
+    // Recordings seen with a log while the game ran.
+    pub fn driving(&self) -> usize {
+        self.driving.len()
+    }
+
     pub fn poll(&mut self, entries: &[Entry], stored: &HashMap<String, u64>, game_running: bool, now: f64) -> Vec<String> {
         let mut ready = Vec::new();
         for e in entries {
@@ -81,8 +86,8 @@ impl Watcher {
         ready
     }
 
-    // Marks a leftover-log file imported at this size.
-    fn replayed(&mut self, e: &Entry) {
+    // After a ready file was imported: a leftover-log file is then done at this size.
+    pub fn imported(&mut self, e: &Entry) {
         if e.wal {
             self.replayed.insert((e.name.clone(), e.size));
         }
@@ -101,12 +106,12 @@ pub struct SyncReport {
 pub fn sync(store: &Store, watcher: &mut Watcher, dir: &Path, game_running: bool, now: f64) -> Result<SyncReport, StoreError> {
     let entries = list(dir)?;
     let ready = watcher.poll(&entries, &store.imported()?, game_running, now);
-    let mut report = SyncReport { driving: watcher.driving.len(), ..SyncReport::default() };
+    let mut report = SyncReport { driving: watcher.driving(), ..SyncReport::default() };
     for name in ready {
         match store.import(&dir.join(&name)) {
             Ok(_) => {
                 if let Some(e) = entries.iter().find(|e| e.name == name) {
-                    watcher.replayed(e);
+                    watcher.imported(e);
                 }
                 report.imported.push(name);
             }

@@ -132,7 +132,7 @@ function renderPanel(p, pr, plan) {
    if (!st) return; try { st.rating = (await api("/api/rating", {file_name: st.file_name, undrivable: v})).rating; await loadProposal(); } catch (e) { setStatus(e.message, true); } }));
   p.append(row);
  }
- if (pr && !pr.changes.length && pr.why) { const w = el("div", {class: "why"}, pr.why.text); if (pr.why.facts && pr.why.facts.length) w.setAttribute("data-tip", pr.why.facts.join(" · ")); p.append(w); }
+ if (pr && !pr.changes.length && pr.why) p.append(el("div", {class: "why"}, pr.why.headline || pr.why.text));
  const tg = S.feelTarget && plan && S.feelTarget.car_key === plan.car_key ? S.feelTarget : plan && plan.target;
  if (plan && tg) {
   for (const [axis, neg, pos] of [["front", "feel.pointier", "feel.lazier"], ["rear", "feel.looser", "feel.safer"], ["fast", "feel.looser", "feel.planted"]])
@@ -169,6 +169,7 @@ function renderPanel(p, pr, plan) {
   b.onclick = () => setLock([l.key], false); li.append(el("div", {class: "n"}, l.name), b); list.append(li);
  }
  if (list.childElementCount) p.append(list);
+ if (pr && pr.why) { const wb = el("button", {type: "button", class: "ghost", "data-tip": t("tip.why")}, t("why.button")); wb.onclick = () => whyDialog(pr.why); p.append(wb); }
  p.append(el("div", {class: "status", id: "status"}));
  const foot = el("div", {class: "foot"}), lap = plan && plan.lap, tt = el("span", {class: "t"});
  if (lap && lap.delta != null) { tt.textContent = `${signed(lap.delta, 2)} s`; tt.append(el("small", {}, t("next.predicted", {sd: fx(lap.sd, 2)}))); }
@@ -178,6 +179,25 @@ function renderPanel(p, pr, plan) {
  w.onclick = async () => { w.disabled = true; try { await api("/api/write", {stint: baseStint().id, signature: pr.signature}); S.written.add(pr.signature); S.status = t("next.writtenmsg"); } catch (e) { S.status = ""; setStatus(e.message, true); await loadProposal(); return; } renderSetup(); setStatus(S.status); };
  foot.append(tt, w); p.append(foot);
  if (pr && pr.error) setStatus(pr.error, true); else if (S.proposalBusy) setStatus(t("setup.working"));
+}
+
+// The Why? popup: the proposal in plain words, one list per section. The Python server sends {text, facts}.
+const CLOSE = '<svg class="ico" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>';
+function whyDialog(w) {
+ const scrim = el("div", {class: "scrim"}), dlg = el("div", {class: "dlg why-dlg", role: "dialog", "aria-modal": "true"});
+ const close = el("button", {type: "button", class: "ibtn", "aria-label": t("about.close"), title: t("about.close")}); close.innerHTML = CLOSE;
+ const h = el("h3", {}, t("why.title")); h.append(close);
+ dlg.append(h, el("p", {class: "why-head"}, w.headline || w.text || ""));
+ for (const [k, lines] of [["why.observed", w.observed], ["why.changes", w.changes], ["why.effect", w.effect], ["why.notes", w.notes || w.facts]]) {
+  if (!lines || !lines.length) continue;
+  const ul = el("ul"); for (const l of lines) ul.append(el("li", {}, l));
+  dlg.append(el("h4", {}, t(k)), ul);
+ }
+ scrim.append(dlg); document.body.append(scrim);
+ const esc = e => { if (e.key === "Escape") { e.stopPropagation(); shut(); } };
+ const shut = () => { scrim.remove(); document.removeEventListener("keydown", esc, true); };
+ close.onclick = shut; scrim.onclick = e => { if (e.target === scrim) shut(); };
+ document.addEventListener("keydown", esc, true); close.focus();
 }
 
 async function setLock(keys, locked) { const st = baseStint(); if (!st) return; try { await api("/api/locks", {stint: st.id, keys, locked}); await loadProposal(); } catch (e) { setStatus(e.message, true); } }

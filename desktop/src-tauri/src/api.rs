@@ -1,0 +1,397 @@
+//! The UI's API over Tauri IPC: one `api` command taking the same paths and
+//! JSON bodies the web UI sends the Python server ("/api/stints?session=5";
+//! a body makes it a POST), so web/ runs unchanged against either. Replies
+//! are the screen payloads from `pitwall::screens`; an error is a message.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use pitwall::chassis::CarClass;
+use pitwall::lmu::builds::format_recording_time;
+use pitwall::lmu::scales::{model_of, CarScales};
+use pitwall::lmu::svm::best_match;
+use pitwall::lmu::templates::{car_name, feel_text, lap_text, render, short_track, short_tracks, NAME, NOTES};
+use pitwall::lmu::writer::{write_proposal, MIN_TEMPLATE_SCORE};
+use pitwall::metrics::METRICS_VERSION;
+use pitwall::opt::solve::Toggles;
+use pitwall::opt::target::{FeelAxis, Sliders, RANGE_STEPS};
+use pitwall::screens::driver::profile;
+use pitwall::screens::history::{facts, lap_rows, session_stints, sessions, Session};
+use pitwall::screens::setup::{histograms, proposal, KerbFilter};
+use pitwall::screens::trackmap::track_map;
+use pitwall::store::{Rating, Store};
+use pitwall::units::Degrees;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::app::{unix_now, App};
+
+type Reply = Result<Value, String>;
+
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+fn to_json(v: impl Serialize) -> Reply {
+    serde_json::to_value(v).map_err(err)
+}
+
+// URL query decoding: '+' is a space, %XX a byte.
+fn decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let hex = |i: usize| b.get(i).and_then(|&c| char::from(c).to_digit(16));
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match (b[i], hex(i + 1), hex(i + 2)) {
+            (b'+', ..) => out.push(b' '),
+            (b'%', Some(h), Some(l)) => {
+                out.push((h * 16 + l) as u8);
+                i += 2;
+            }
+            (c, ..) => out.push(c),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+struct Query(HashMap<String, String>);
+
+impl Query {
+    fn parse(q: &str) -> Self {
+        Self(q.split('&').filter(|p| !p.is_empty()).map(|p| p.split_once('=').unwrap_or((p, ""))).map(|(k, v)| (decode(k), decode(v))).collect())
+    }
+
+    fn get(&self, k: &str) -> Option<&str> {
+        self.0.get(k).map(String::as_str)
+    }
+
+    fn need<T: std::str::FromStr>(&self, k: &str) -> Result<T, String> {
+        self.get(k).ok_or_else(|| format!("bad request: missing {k}"))?.parse().map_err(|_| format!("bad request: {k}"))
+    }
+}
+
+fn field<T: serde::de::DeserializeOwned>(body: &Value, k: &str) -> Result<T, String> {
+    serde_json::from_value(body.get(k).cloned().ok_or_else(|| format!("bad request: missing {k}"))?).map_err(|e| format!("bad request: {k}: {e}"))
+}
+
+pub fn call(app: &Arc<App>, path: &str, body: Option<Value>) -> Reply {
+    let (route, q) = path.split_once('?').unwrap_or((path, ""));
+    let q = Query::parse(q);
+    match (route, body) {
+        ("/api/health", None) => Ok(json!({"ok": true, "ui": "tauri"})),
+        ("/api/state", None) => Ok(json!({"ui": "tauri", "watcher": *app.status(), "live": open_session(app)?, "recomputing": app.status().recomputing})),
+        ("/api/live", None) => to_json(open_session(app)?),
+        ("/api/sessions", None) => Ok(json!({"sessions": sessions(&app.store().usable_stints().map_err(err)?)})),
+        ("/api/stints", None) => to_json(session_stints(&app.store(), q.need("session")?).map_err(err)?.ok_or("no such session")?),
+        ("/api/welcome", None) => {
+            let f = facts(&app.store().usable_stints().map_err(err)?);
+            Ok(json!({"fact": (!f.is_empty()).then(|| f[(unix_now() as usize) % f.len()].clone())}))
+        }
+        ("/api/trackmap", None) => {
+            let layout = match q.get("layout") {
+                Some(l) => l.to_string(),
+                None => q.get("context").and_then(|c| c.split_once('|')).map(|(_, l)| l.to_string()).ok_or("bad request: context")?,
+            };
+            let map = track_map(&app.store(), &layout, &app.telemetry()?).map_err(err)?;
+            Ok(json!({"layout": layout, "map": map}))
+        }
+        ("/api/lap", None) => lap(app, q.need("stint")?, q.need("seq")?),
+        ("/api/proposal", None) => {
+            let saved = app.saved_setups();
+            to_json(proposal(&app.store(), &saved, q.need("stint")?, Toggles::default()).map_err(err)?.ok_or("no proposal for this stint")?)
+        }
+        ("/api/histograms", None) => {
+            let kerbs = match q.get("kerbs").unwrap_or("off") {
+                "on" => KerbFilter::On,
+                "both" => KerbFilter::Both,
+                _ => KerbFilter::Off,
+            };
+            let s = app.store().stint_by_id(q.need("stint")?).map_err(err)?.ok_or("no such stint")?;
+            let m = s.usable().ok_or("unusable stint")?;
+            to_json(histograms(m, kerbs, q.get("bin").and_then(|b| b.parse().ok()).unwrap_or(25.0)))
+        }
+        ("/api/driver", None) => to_json(profile(&app.store()).map_err(err)?),
+        ("/api/settings", None) => settings(app),
+        ("/api/about", None) => about(app),
+        ("/api/feedback", Some(b)) => feedback(app, field(&b, "stint")?, &field::<String>(&b, "axis")?, field(&b, "value")?),
+        ("/api/lock", Some(b)) => {
+            let stint: i64 = field(&b, "stint")?;
+            {
+                let store = app.store();
+                let base = store.plan_for(&file_of(&store, stint)?, Toggles::default()).map_err(err)?.ok_or("no proposal for this stint")?.base;
+                store.lock_fingerprint(&base).map_err(err)?;
+            }
+            target(app, stint)
+        }
+        ("/api/forget", Some(b)) => Ok(json!({"forgotten": app.store().forget_fingerprint(&field::<String>(&b, "car_key")?).map_err(err)?})),
+        ("/api/rating", Some(b)) => rating(app, &b),
+        ("/api/import", Some(_)) => Ok(json!({"imported": app.import_now()?})),
+        ("/api/settings", Some(b)) => {
+            {
+                let store = app.store();
+                if let Some(u) = b.get("units").and_then(Value::as_object) {
+                    let mut units: Units = store.setting("units").map_err(err)?.unwrap_or_default();
+                    for (k, choices) in [("speed", SPEEDS), ("temp", TEMPS), ("pressure", PRESSURES)] {
+                        if let Some(v) = u.get(k).and_then(Value::as_str).filter(|v| choices.contains(v)) {
+                            *units.get_mut(k) = v.to_string();
+                        }
+                    }
+                    store.put_setting("units", &units).map_err(err)?;
+                }
+                if let Some(t) = b.get("templates").and_then(Value::as_object) {
+                    let mut templates: HashMap<String, String> = store.setting("templates").map_err(err)?.unwrap_or_default();
+                    for k in ["name", "notes"] {
+                        if let Some(v) = t.get(k).and_then(Value::as_str) {
+                            templates.insert(k.to_string(), v.trim().to_string());
+                        }
+                    }
+                    templates.retain(|_, v| !v.is_empty());
+                    store.put_setting("templates", &templates).map_err(err)?;
+                }
+            }
+            settings(app)
+        }
+        ("/api/recompute", Some(_)) => {
+            if app.status().recomputing {
+                return Ok(json!({"started": false}));
+            }
+            app.status().recomputing = true;
+            let a = app.clone();
+            std::thread::spawn(move || {
+                let r = a.recompute(true);
+                let mut st = a.status();
+                st.recomputing = false;
+                match r {
+                    Ok(n) => st.recomputed = Some(n),
+                    Err(e) => st.last_error = Some(e),
+                }
+            });
+            Ok(json!({"started": true}))
+        }
+        ("/api/open-folder", Some(b)) => {
+            let which: String = field(&b, "which")?;
+            let path = folders(app).into_iter().find(|(k, _)| *k == which).and_then(|(_, p)| p).ok_or_else(|| format!("unknown folder {which}"))?;
+            let folder = if path.is_file() { path.parent().map(std::path::Path::to_path_buf).unwrap_or(path) } else { path };
+            std::process::Command::new("explorer").arg(&folder).spawn().map_err(err)?;
+            Ok(json!({"opened": folder}))
+        }
+        ("/api/write", Some(b)) => write(app, field(&b, "stint")?, &field::<String>(&b, "signature")?),
+        ("/api/locks", Some(b)) => {
+            let (stint, keys, locked): (i64, Vec<String>, bool) = (field(&b, "stint")?, field(&b, "keys")?, b.get("locked").and_then(Value::as_bool).unwrap_or(true));
+            let store = app.store();
+            let base = store.plan_for(&file_of(&store, stint)?, Toggles::default()).map_err(err)?.ok_or("no proposal for this stint")?.base;
+            for k in &keys {
+                store.set_lock(&base.signature, &base.meta.layout, k, locked).map_err(err)?;
+            }
+            let locks = store.locks(&base.signature, &base.meta.layout).map_err(err)?;
+            Ok(json!({"context": format!("{}|{}", base.meta.car_name, base.meta.layout), "locks": locks}))
+        }
+        (route, _) => Err(format!("not found: {route}")),
+    }
+}
+
+fn file_of(store: &Store, stint: i64) -> Result<String, String> {
+    Ok(store.stint_by_id(stint).map_err(err)?.ok_or("no such stint")?.file_name)
+}
+
+// The session open in LMU and the stored session it belongs to, if imported yet.
+fn open_session(app: &App) -> Reply {
+    let live = app.live.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let Some(car) = live.car.filter(|_| live.state == "live") else {
+        return Ok(json!({"state": live.state, "vehicle": null, "track": null, "session": null, "context": null}));
+    };
+    let all = app.store().usable_stints().map_err(err)?;
+    let found: Option<Session> = sessions(&all)
+        .into_iter()
+        .find(|s| Some(&s.car_name) == car.vehicle.as_ref() && car.track.as_ref().is_some_and(|t| *t == s.track || *t == s.layout));
+    Ok(json!({
+        "state": "live", "vehicle": car.vehicle, "track": car.track, "session_name": car.session,
+        "in_garage": car.in_garage, "laps_completed": car.laps_completed, "best_lap": car.best_lap,
+        "session": found.as_ref().map(|s| s.id), "context": found.map(|s| s.context),
+    }))
+}
+
+fn lap(app: &App, stint: i64, seq: usize) -> Reply {
+    let s = app.store().stint_by_id(stint).map_err(err)?.ok_or("no such stint")?;
+    let row = s.usable().and_then(|m| lap_rows(m).into_iter().nth(seq)).ok_or_else(|| format!("stint {stint} has no lap {seq}"))?;
+    let trace = app.trace(stint, seq)?.ok_or_else(|| format!("stint {stint} has no lap {seq}"))?;
+    Ok(json!({"stint": stint, "seq": seq, "lap": row.lap, "time": row.time, "clean": row.clean, "off_track": row.off_track,
+              "setup_name": null, "metrics": {}, "trace": *trace}))
+}
+
+fn target(app: &App, stint: i64) -> Reply {
+    let saved = app.saved_setups();
+    let p = proposal(&app.store(), &saved, stint, Toggles::default()).map_err(err)?.ok_or("no proposal for this stint")?;
+    Ok(json!({"target": p.plan.target}))
+}
+
+fn feedback(app: &App, stint: i64, axis: &str, value: f64) -> Reply {
+    let axis = match axis {
+        "front" => FeelAxis::Front,
+        "rear" => FeelAxis::Rear,
+        "fast" => FeelAxis::Fast,
+        other => return Err(format!("bad request: axis {other}")),
+    };
+    {
+        let store = app.store();
+        let s = store.stint_by_id(stint).map_err(err)?.ok_or("no such stint")?;
+        let span = CarClass::parse(&s.meta.car_class).feel_step().raw() * RANGE_STEPS;
+        let now: Sliders = store.sliders(&s.file_name).map_err(err)?;
+        store.set_sliders(&s.file_name, now.with(axis, Degrees::new(value.clamp(-span, span)))).map_err(err)?;
+    }
+    target(app, stint)
+}
+
+fn rating(app: &App, b: &Value) -> Reply {
+    let name: String = field(b, "file_name")?;
+    let store = app.store();
+    let mut r: Rating = store.rating(&name).map_err(err)?.unwrap_or_default();
+    if let Some(v) = b.get("lockups").and_then(Value::as_bool) {
+        r.lockups = v;
+    }
+    if let Some(v) = b.get("kerbs_unstable").and_then(Value::as_bool) {
+        r.kerbs_unstable = v;
+    }
+    if let Some(v) = b.get("undrivable") {
+        r.undrivable = v.as_bool();
+    }
+    if let Some(v) = b.get("note") {
+        r.note = v.as_str().map(str::to_string);
+    }
+    store.set_rating(&name, &r).map_err(err)?;
+    Ok(json!({"rating": r}))
+}
+
+const SPEEDS: &[&str] = &["km/h", "mph"];
+const TEMPS: &[&str] = &["°C", "°F"];
+const PRESSURES: &[&str] = &["kPa", "psi"];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Units {
+    speed: String,
+    temp: String,
+    pressure: String,
+}
+
+impl Default for Units {
+    fn default() -> Self {
+        Self { speed: SPEEDS[0].into(), temp: TEMPS[0].into(), pressure: PRESSURES[0].into() }
+    }
+}
+
+impl Units {
+    fn get_mut(&mut self, k: &str) -> &mut String {
+        match k {
+            "speed" => &mut self.speed,
+            "temp" => &mut self.temp,
+            _ => &mut self.pressure,
+        }
+    }
+}
+
+fn folders(app: &App) -> Vec<(&'static str, Option<std::path::PathBuf>)> {
+    let p = app.paths.as_ref();
+    vec![
+        ("install", p.map(|p| p.root.clone())),
+        ("telemetry", p.map(|p| p.telemetry())),
+        ("settings", p.map(|p| p.settings())),
+        ("database", Some(app.db_path.clone())),
+    ]
+}
+
+fn settings(app: &App) -> Reply {
+    let store = app.store();
+    let units: Units = store.setting("units").map_err(err)?.unwrap_or_default();
+    let templates: HashMap<String, String> = store.setting("templates").map_err(err)?.unwrap_or_default();
+    let stints = store.usable_stints().map_err(err)?;
+    let class_of = |sig: &str| stints.iter().find(|s| s.signature == sig).map(|s| s.meta.car_class.clone());
+    let mut classes: Vec<(i64, String)> = Vec::new();
+    for s in stints.iter().rev().filter(|s| s.usable().is_some_and(|m| m.laps.iter().any(|l| l.is_flying()))) {
+        if !classes.iter().any(|(_, c)| *c == s.meta.car_class) {
+            classes.push((s.id, s.meta.car_class.clone()));
+        }
+    }
+    let fps: Vec<Value> = store
+        .active_fingerprints()
+        .map_err(err)?
+        .into_iter()
+        .map(|f| json!({"car_key": f.signature, "car_name": f.car_name, "car_class": class_of(&f.signature), "layout": f.layout,
+                        "created_at": format_recording_time(f.locked_at)}))
+        .collect();
+    let st = app.status().clone();
+    Ok(json!({
+        "units": units,
+        "unit_choices": {"speed": SPEEDS, "temp": TEMPS, "pressure": PRESSURES},
+        "short_tracks": short_tracks().collect::<HashMap<_, _>>(),
+        "folders": folders(app).into_iter().map(|(k, p)| json!({"which": k, "path": p})).collect::<Vec<_>>(),
+        "classes": classes.into_iter().map(|(_, c)| json!({"car_class": c})).collect::<Vec<_>>(),
+        "fingerprints": fps,
+        "recomputing": st.recomputing,
+        "recomputed": st.recomputed,
+        "templates": {"name": templates.get("name"), "notes": templates.get("notes"), "default_name": NAME, "default_notes": NOTES},
+    }))
+}
+
+fn about(app: &App) -> Reply {
+    let stints = app.store().usable_stints().map_err(err)?;
+    let recordings = app.store().imported().map_err(err)?.len();
+    let laps: usize = stints.iter().filter_map(|s| s.usable()).map(|m| m.laps.iter().filter(|l| l.complete).count()).sum();
+    Ok(json!({"version": env!("CARGO_PKG_VERSION"), "build": app.build, "metrics_version": METRICS_VERSION,
+              "database": app.db_path, "recordings": recordings, "laps": laps}))
+}
+
+/* Writes the proposal shown for `stint` next to its car's saved setup,
+   unless it changed since (its signature differs) or has no changes.  */
+fn write(app: &App, stint: i64, signature: &str) -> Reply {
+    let saved = app.saved_setups();
+    let store = app.store();
+    let p = proposal(&store, &saved, stint, Toggles::default()).map_err(err)?.ok_or("no proposal for this stint")?;
+    if p.signature != signature {
+        return Err("The proposal changed since it was shown; check it and write again.".into());
+    }
+    if p.changes.is_empty() {
+        return Err("Nothing to change".into());
+    }
+    let planned = store.plan_for(&file_of(&store, stint)?, Toggles::default()).map_err(err)?.ok_or("no proposal for this stint")?;
+    let base = &planned.base;
+    let proposed = planned.proposal.setup_from(&base.meta.setup);
+    let setups: Vec<_> = store.usable_stints().map_err(err)?.into_iter().filter(|s| s.signature == base.signature).collect();
+    let scales = CarScales::collect(setups.iter().map(|s| &s.meta.setup), &saved);
+    let model = best_match(&base.meta.setup, &saved, MIN_TEMPLATE_SCORE).and_then(|(_, f)| model_of(&f.vehicle_class()));
+    let same_place: Vec<_> = setups.iter().filter(|s| s.meta.layout == base.meta.layout).collect();
+    let number = same_place.iter().position(|s| s.id == base.id).map_or_else(String::new, |i| (i + 1).to_string());
+    let best = base.usable().and_then(|m| lap_rows(m).into_iter().filter(|l| l.complete && !l.in_pits).map(|l| l.time).min_by(f64::total_cmp));
+    let stamp = format_recording_time(unix_now() as i64);
+    let tg = &p.plan.target;
+    let changes = p
+        .changes
+        .iter()
+        .map(|c| format!("{} {} → {}{}: {}", c.name, c.before_text, if c.approx { "≈ " } else { "" }, c.after_text, c.reason))
+        .collect::<Vec<_>>()
+        .join("; ");
+    let fields = |for_file: bool| -> HashMap<&'static str, String> {
+        HashMap::from([
+            ("track", short_track(&base.meta.track).to_string()),
+            ("car", model.as_deref().map(car_name).unwrap_or_default()),
+            ("class", base.meta.car_class.clone()),
+            ("date", stamp[..10].to_string()),
+            ("time", stamp[11..16].replace('_', "-")),
+            ("stint", number.clone()),
+            ("lap", best.map(|t| lap_text(t, for_file)).unwrap_or_default()),
+            ("feel", feel_text(tg.front, tg.rear, tg.fast)),
+            ("changes", changes.clone()),
+        ])
+    };
+    let templates: HashMap<String, String> = store.setting("templates").map_err(err)?.unwrap_or_default();
+    let name = templates.get("name").map_or(NAME, String::as_str);
+    let notes = render(templates.get("notes").map_or(NOTES, String::as_str), &fields(false));
+    let written = write_proposal(&saved, &base.meta.setup, &proposed, &scales, name, &fields(true), &notes).map_err(err)?;
+    store.record_written(base, &written, &proposed).map_err(err)?;
+    Ok(json!({
+        "file": written.path.file_name().map(|n| n.to_string_lossy().into_owned()),
+        "folder": written.path.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()),
+        "path": written.path, "changes": p.changes.len(),
+    }))
+}

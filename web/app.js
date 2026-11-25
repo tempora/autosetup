@@ -423,8 +423,8 @@ function renderSettings() {
   if (confirmForget === f.car_key) {
    const a2 = el("div", {class: "acts"}), no = el("button", {type: "button", class: "tb"}, t("settings.cancel")), yes = el("button", {type: "button", class: "tb warn"}, t("settings.confirmforget"));
    no.onclick = () => { confirmForget = null; renderSettings(); }; yes.onclick = async () => { confirmForget = null; try { await api("/api/forget", {car_key: f.car_key}); } catch (e) { showError(e.message); } S.proposal = null; await loadSettings(); };
-   a2.append(no, yes); prof.append(row(carName(f.car_key), info, a2));
-  } else { const b = el("button", {type: "button", class: "tb warn"}, t("settings.forget")); b.onclick = () => { confirmForget = f.car_key; renderSettings(); }; prof.append(row(carName(f.car_key), info, b)); }
+   a2.append(no, yes); prof.append(row(carName(f.car_name || f.car_key), info, a2));
+  } else { const b = el("button", {type: "button", class: "tb warn"}, t("settings.forget")); b.onclick = () => { confirmForget = f.car_key; renderSettings(); }; prof.append(row(carName(f.car_name || f.car_key), info, b)); }
  }
  box.replaceChildren(app, units, files, data, prof);
  requestAnimationFrame(refreshThumbs);

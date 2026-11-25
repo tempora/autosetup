@@ -149,11 +149,16 @@ pub fn explain(p: &Proposal) -> Why {
 
 pub fn explain_with(p: &Proposal, label: &Labeller) -> Why {
     let s = &p.solution;
+    let others = p.rules.len() + p.dampers.changes.len();
+    let total = s.changes.len() + others;
+    let count = |n: usize| format!("{n} setting change{}", if n == 1 { "" } else { "s" });
     let mut why = Why {
-        headline: match s.outcome {
-            Outcome::Changed => format!("{} setting change{} for this car.", s.changes.len(), if s.changes.len() == 1 { "" } else { "s" }),
-            Outcome::AlreadyBest => "Nothing to change in the mechanical setup: every nearby setup is predicted slower or further from your balance.".into(),
-            Outcome::AllRejected => "No mechanical change was possible: every nearby setup was blocked (see notes).".into(),
+        headline: match (s.outcome, others) {
+            (Outcome::Changed, _) => format!("{} for this car.", count(total)),
+            (Outcome::AlreadyBest, 0) => "Nothing to change: every nearby setup is predicted slower or further from your balance.".into(),
+            (Outcome::AllRejected, 0) => "No mechanical change was possible: every nearby setup was blocked (see notes).".into(),
+            (Outcome::AlreadyBest, n) => format!("{}; the balance settings stay, since every nearby setup is predicted slower or further from your balance.", count(n)),
+            (Outcome::AllRejected, n) => format!("{}; every nearby balance change was blocked (see notes).", count(n)),
         },
         ..Why::default()
     };
