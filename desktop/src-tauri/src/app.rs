@@ -23,6 +23,7 @@ use pitwall::telemetry::TelemetryError;
 use serde::Serialize;
 
 use crate::live::Live;
+use crate::updates::Updates;
 
 pub const WATCH_EVERY: Duration = Duration::from_secs(1);
 // Recordings imported per watcher round, newest first.
@@ -52,6 +53,7 @@ pub struct App {
     pub build: Option<&'static str>,
     pub status: Mutex<Status>,
     pub live: Mutex<Live>,
+    pub updates: Updates,
     saved: Mutex<SavedCache>,
     traces: Mutex<TraceCache>,
     running: Mutex<Option<(bool, Instant)>>,
@@ -74,6 +76,7 @@ impl App {
             build,
             status: Mutex::new(Status::default()),
             live: Mutex::new(Live::default()),
+            updates: Updates::new(env!("CARGO_PKG_VERSION")),
             saved: Mutex::new(None),
             traces: Mutex::new(Vec::new()),
             running: Mutex::new(None),

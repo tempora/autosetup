@@ -8,6 +8,9 @@
 //! watcher (imports finished outings) and the live feed (which session is
 //! open in LMU).
 //!
+//! Updates come signed from GitHub Releases (updates.rs); the UI asks for
+//! them through the `update_*` commands.
+//!
 //! The `debug-build` feature makes "autosetup debug" (desktop\build.ps1
 //! -Flavour debug): it runs beside the installed app with its own data
 //! folder (%LOCALAPPDATA%\autosetup debug) and database, and About names the
@@ -18,6 +21,7 @@
 mod api;
 mod app;
 mod live;
+mod updates;
 #[cfg(test)]
 mod tests;
 
@@ -29,7 +33,7 @@ use pitwall::lmu::paths::find_install;
 use pitwall::store::watch::Watcher;
 use pitwall::store::STORE_FILE;
 use serde_json::Value;
-use tauri::{Manager, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::app::{App, WATCH_EVERY};
 
@@ -49,6 +53,22 @@ fn data_dir() -> PathBuf {
 async fn api(app: State<'_, Arc<App>>, path: String, body: Option<Value>) -> Result<Value, String> {
     let app = Arc::clone(&app);
     tauri::async_runtime::spawn_blocking(move || api::call(&app, &path, body)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn update_check(handle: AppHandle, app: State<'_, Arc<App>>) -> Result<updates::UpdateState, String> {
+    Ok(updates::check(&handle, &app, &app.updates, false).await)
+}
+
+#[tauri::command]
+fn update_dismiss(app: State<'_, Arc<App>>) -> Result<updates::UpdateState, String> {
+    updates::dismiss(&app, &app.updates)
+}
+
+#[tauri::command]
+async fn update_install(app: State<'_, Arc<App>>) -> Result<(), String> {
+    let app = Arc::clone(&app);
+    updates::install(&app.updates).await
 }
 
 fn start_threads(app: &Arc<App>) {
@@ -74,9 +94,14 @@ fn start_threads(app: &Arc<App>) {
     });
 }
 
+async fn tokio_sleep(d: Duration) {
+    let _ = tauri::async_runtime::spawn_blocking(move || std::thread::sleep(d)).await;
+}
+
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![api])
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .invoke_handler(tauri::generate_handler![api, update_check, update_dismiss, update_install])
         .setup(|tauri_app| {
             let paths = find_install().ok();
             let app = Arc::new(App::open(data_dir().join(STORE_FILE), paths, BUILD)?);
@@ -84,6 +109,14 @@ fn main() {
                 app.status().last_error = Some("Le Mans Ultimate not found; set AUTOSETUP_LMU_DIR to the install folder".into());
             }
             start_threads(&app);
+            app.updates.enable(updates::configured(tauri_app.handle()));
+            if app.updates.state().enabled {
+                let (handle, core) = (tauri_app.handle().clone(), Arc::clone(&app));
+                tauri::async_runtime::spawn(async move {
+                    tokio_sleep(updates::STARTUP_DELAY).await;
+                    updates::check(&handle, &core, &core.updates, true).await;
+                });
+            }
             tauri_app.manage(app);
             Ok(())
         })

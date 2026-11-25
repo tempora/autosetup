@@ -26,6 +26,8 @@ export const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
 // Inside the desktop app the API is the Tauri `api` command (same paths and bodies); in a browser, the Python server.
 const IPC = window.__TAURI__ && window.__TAURI__.core;
+// Desktop-only commands (updates); null in a browser.
+export const ipc = IPC ? (cmd, args) => IPC.invoke(cmd, args || {}).catch(e => { throw new Error(typeof e === "string" ? e : (e && e.message) || String(e)); }) : null;
 export async function api(url, body) {
  if (IPC) {
   try { return await IPC.invoke("api", {path: url, body: body === undefined ? null : body}); }

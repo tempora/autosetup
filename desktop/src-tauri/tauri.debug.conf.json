@@ -15,5 +15,8 @@
         "backgroundColor": "#111214"
       }
     ]
+  },
+  "bundle": {
+    "createUpdaterArtifacts": false
   }
 }

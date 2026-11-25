@@ -1,4 +1,4 @@
-import {$, el, sv, css, clamp, fmtLap, fx, signed, when, fmtStamp, api, LANGS, LANG, t, loadStrings, UNIT, setShortTracks, shortTrack, className, carName, showError, S, LA, pills, refreshThumbs, stintNo, racingLaps, lapKey, parseKey, bestLap, keyOk, bestOverall, compare, timeAt, lapT, readK} from "./state.js";
+import {$, el, sv, css, clamp, fmtLap, fx, signed, when, fmtStamp, api, ipc, LANGS, LANG, t, loadStrings, UNIT, setShortTracks, shortTrack, className, carName, showError, S, LA, pills, refreshThumbs, stintNo, racingLaps, lapKey, parseKey, bestLap, keyOk, bestOverall, compare, timeAt, lapT, readK} from "./state.js";
 import {buildGeo, fitNow, initMap} from "./map.js";
 import {buildDock, setPlay, initTraces, initAnalysisLoop} from "./traces.js";
 import {loadProposal, renderSetup} from "./setup.js";
@@ -198,6 +198,7 @@ function redraw() { if (S.screen === "analysis") drawAnalysis(); if (S.screen ==
 let importStamp = null, uiStamp = null, down = false, refreshing = false;
 async function applyState(st) {
  S.state = st;
+ renderUpdate(st.update);
  if (down || (uiStamp != null && st.ui && st.ui !== uiStamp)) { location.reload(); return; }
  if (st.ui) uiStamp = st.ui;
  down = false;
@@ -438,7 +439,33 @@ async function openAbout() {
  const b = $("about-body"); b.replaceChildren();
  try { const a = await api("/api/about"); for (const [k, v] of [["about.version", a.build ? `${a.version} (${a.build})` : a.version], ["about.metrics", a.metrics_version], ["about.database", a.database], ["about.recordings", a.recordings], ["about.laps", a.laps]]) b.append(el("dt", {}, t(k)), el("dd", {}, String(v ?? "–"))); }
  catch (e) { b.append(el("dd", {}, e.message)); }
+ if (ipc && S.state && S.state.update) renderAboutUpdate(S.state.update); else $("about-upd").hidden = true;
 }
+// ---------- updates (desktop app only): a header pill when a release is out, details in About ----------
+function renderUpdate(u) {
+ const b = $("upd"), show = !!(u && u.available && !u.dismissed && u.installing == null);
+ b.hidden = !show; if (show) { b.textContent = t("upd.pill", {v: u.available.version}); b.onclick = openAbout; }
+ if (!$("about").hidden && u) renderAboutUpdate(u);
+}
+
+function renderAboutUpdate(u) {
+ const box = $("about-upd"); box.hidden = false; box.replaceChildren(el("h4", {}, t("upd.title")));
+ const line = s => box.append(el("p", {}, s)), acts = el("div", {class: "acts"});
+ const btn = (key, cls, fn) => { const x = el("button", {type: "button", class: "tb" + (cls ? " " + cls : "")}, t(key)); x.onclick = async () => { x.disabled = true; try { await fn(); } catch (e) { line(t("upd.failed", {e: e.message})); x.disabled = false; } }; acts.append(x); };
+ if (!u.enabled) { line(t("upd.off")); return; }
+ if (u.installing != null) { line(t("upd.installing", {p: `${Math.round(u.installing * 100)} %`})); return; }
+ if (u.available) {
+  line(t("upd.new", {v: u.available.version, cur: u.current}));
+  if (u.available.notes) box.append(el("pre", {class: "notes"}, u.available.notes));
+  btn("upd.install", "warn", async () => { const poll = setInterval(refresh, 500); try { await ipc("update_install"); } finally { clearInterval(poll); } });
+  if (!u.dismissed) btn("upd.later", "", async () => renderUpdate(await ipc("update_dismiss")));
+ } else if (u.checking) line(t("upd.checking"));
+ else if (u.error) line(t("upd.failed", {e: u.error}));
+ else if (u.checked) line(t("upd.uptodate", {v: u.current}));
+ btn("upd.check", "", async () => renderUpdate(await ipc("update_check")));
+ box.append(acts);
+}
+
 $("about-close").onclick = () => { $("about").hidden = true; };
 $("about").addEventListener("click", e => { if (e.target === $("about")) $("about").hidden = true; });
 document.addEventListener("keydown", e => { if (e.key === "F5" || (e.ctrlKey && e.key.toLowerCase() === "r")) { e.preventDefault(); location.reload(); } });
