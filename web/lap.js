@@ -3,7 +3,7 @@
    lap A; the playhead V.d is a distance in lap A, and lap B is drawn where it was at the same time into its lap.
    Map coordinates are metres east and north, y flipped for SVG; the map's viewBox is the camera.
    Delta is lap A's time minus lap B's at the same distance: positive = A behind (red ▲), negative = A ahead (blue ▼). */
-import {$, el, sv, clamp, CALM, api, t, S, C, SH, glyph, ICON, icon, menu, UNIT, cv, fmtLap, fmtClock, signed, showError,
+import {$, el, sv, clamp, loopPath, outlinePoints, CALM, api, t, S, C, SH, glyph, ICON, icon, menu, UNIT, cv, fmtLap, fmtClock, signed, showError,
  stintNo, racingLaps, lapKey, parseKey, bestLap, keyOk} from "./state.js";
 import {loadProposal} from "./setup.js";
 
@@ -30,7 +30,6 @@ function distAtTime(tr, s) {
 }
 const tAt = d => at(A, "time", d) ?? 0;
 const dAt = d => delta ? at({distance: A.distance, v: delta}, "v", d) ?? 0 : 0;
-const lapName = L => t("lap.n", {n: L.lap});
 const compare = () => !!(A && B);
 
 function derive() {
@@ -40,7 +39,7 @@ function derive() {
  const len = (S.map && S.map.length) || A.distance[N - 1];
  if (len !== LEN) { LEN = len; V.z = [0, LEN]; }
  SB = [0, ...((S.map && S.map.sectors) || []), LEN];
- P = S.map && S.map.points.length ? S.map.points.map(p => [p[1], -p[2]]) : A.x.flatMap((x, i) => x == null || A.y[i] == null ? [] : [[x, -A.y[i]]]);
+ P = S.map && S.map.points.length ? outlinePoints(S.map) : A.x.flatMap((x, i) => x == null || A.y[i] == null ? [] : [[x, -A.y[i]]]);
  delta = B ? A.distance.map((d, i) => A.time[i] == null ? null : A.time[i] - at(B, "time", d)) : null;
  MINI = []; for (let s = 0; s < SB.length - 1; s++) for (let k = 0; k < 8; k++) MINI.push({d0: SB[s] + (SB[s + 1] - SB[s]) * k / 8, d1: SB[s] + (SB[s + 1] - SB[s]) * (k + 1) / 8});
  V.d = clamp(V.d, 0, LEN - 1);
@@ -107,10 +106,14 @@ function drawPair() {
 }
 
 // ---------- shelf: each tool's pictogram shows or folds it ----------
+// The time gap only exists against a compared lap: without one it stays folded and its switch is off.
+const shown = () => ({...V.vis, gap: V.vis.gap && compare()});
 function shelf() {
  const sh = $("shelf"); sh.querySelectorAll(".tok").forEach(x => x.remove());
+ const vis = shown();
  TOOLS.slice().reverse().forEach(([id, ic, col, name, short], i) => {
-  const on = V.vis[id], b = el("button", {type: "button", class: "tok", "aria-pressed": on, "aria-label": t(on ? "lap.fold" : "lap.show", {name: t(name)})});
+  const on = vis[id], b = el("button", {type: "button", class: "tok", "aria-pressed": on, "aria-label": t(on ? "lap.fold" : "lap.show", {name: t(name)})});
+  if (id === "gap" && !compare()) { b.disabled = true; b.title = t("lap.gap_needs_b"); }
   b.innerHTML = `<svg viewBox="0 0 24 24">${ICON[ic](col)}</svg>`;
   b.append(el("span", {class: "lab"}, t(short)), el("span", {class: "k"}, `${t(name)} · ${TOOLS.length - i}`));
   b.onclick = () => toggle(id);
@@ -119,9 +122,9 @@ function shelf() {
  });
  V.firstShelf = false;
 }
-function toggle(id) { V.vis[id] = !V.vis[id]; if (!Object.values(V.vis).some(Boolean)) V.vis[id] = true; layout(); shelf(); }
+function toggle(id) { V.vis[id] = !V.vis[id]; if (!Object.values(shown()).some(Boolean)) V.vis[id] = true; layout(); shelf(); }
 function layout() {
- const w = $("lapwork").style, v = V.vis;
+ const w = $("lapwork").style, v = shown();
  w.setProperty("--lw", v.laps ? "290px" : "0px");
  w.setProperty("--mh", v.map ? "1.55fr" : "0fr"); w.setProperty("--gh", v.gap ? (v.map ? ".62fr" : ".8fr") : "0fr"); w.setProperty("--ih", v.inp ? "1.15fr" : "0fr");
  const left = ["map", "gap", "inp"].filter(id => v[id]), tl = left[0], br = v.laps ? "laps" : left[left.length - 1];
@@ -176,11 +179,47 @@ const fitBox = () => boxOf(P);
 const upp = () => vb.w / (msvg.getBoundingClientRect().width || 1);
 const xy = (tr, d) => [at(tr, "x", d), -at(tr, "y", d)];
 
+/* The track surface from the lap on screen. LMU's Path Lateral (plat) is the car's offset from the track
+   centreline, positive to the right of travel, and Track Edge (edge) the distance from the centreline to the
+   edge on the car's side, positive on the right. The centreline is the car moved back by plat. Each side's
+   half-width is known only while the car is on that side (and clearly off centre, where edge is steady), so
+   it is filled in between those readings along the lap and smoothed over about 20 m either way.
+   Two laps give centrelines a median 0.15 m apart, so the surface does not depend on the line driven and its
+   edges close on their own at the start/finish. Null when the recording lacks the channels. */
+function halfWidth(tr, side) {
+ const n = tr.distance.length, raw = tr.edge.map((e, i) => e != null && tr.plat[i] != null && Math.sign(e) === side && Math.abs(tr.plat[i]) > .5 ? Math.abs(e) : null);
+ const known = raw.flatMap((v, i) => v == null ? [] : [i]);
+ if (known.length < 4) return null;
+ const filled = raw.map((v, i) => {
+  if (v != null) return v;
+  let k = known.findIndex(q => q > i); if (k < 0) k = 0;  // the next reading, wrapping round the lap
+  const b = known[k], a = known[(k - 1 + known.length) % known.length], span = (b - a + n) % n || n, f = ((i - a + n) % n) / span;
+  return raw[a] + (raw[b] - raw[a]) * f;
+ });
+ return filled.map((_, i) => { let sum = 0; for (let k = -4; k <= 4; k++) sum += filled[(i + k + n) % n]; return sum / 9; });
+}
+function surface(tr) {
+ const n = tr.distance.length, wl = halfWidth(tr, -1), wr = halfWidth(tr, 1), L = [], R = [];
+ if (!wl || !wr) return null;
+ for (let i = 0; i < n; i++) {
+  const a = Math.max(0, i - 1), b = Math.min(n - 1, i + 1);
+  if ([tr.x[i], tr.y[i], tr.plat[i], tr.x[a], tr.x[b], tr.y[a], tr.y[b]].some(v => v == null)) continue;
+  const dx = tr.x[b] - tr.x[a], dy = tr.y[b] - tr.y[a], l = Math.hypot(dx, dy) || 1, nx = -dy / l, ny = dx / l;  // left of travel
+  const cx = tr.x[i] + tr.plat[i] * nx, cy = tr.y[i] + tr.plat[i] * ny;
+  L.push([cx + wl[i] * nx, -(cy + wl[i] * ny)]); R.push([cx - wr[i] * nx, -(cy - wr[i] * ny)]);
+ }
+ return L.length > n * .9 ? loopPath(L) + loopPath(R) : null;
+}
 function mapBase() {
  msvg.replaceChildren();
  if (!P.length) return;
- const rib = sv("path", {d: P.map((p, i) => `${i ? "L" : "M"}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join("") + "Z", fill: "none", stroke: C.panel2, "stroke-width": 24, "stroke-linejoin": "round", pathLength: 1});
- if (!CALM) rib.style.cssText = "stroke-dasharray:1;animation:draw 1.4s cubic-bezier(.16,1,.3,1) .2s both";
+ const road = A && A.plat && A.edge ? surface(A) : null;
+ // The edges also carry a fixed 7 px outline so the road still reads as a band when zoomed out.
+ const rib = road ? sv("path", {d: road, fill: C.panel2, "fill-rule": "evenodd", stroke: C.panel2, "stroke-width": 7, "stroke-linejoin": "round", "vector-effect": "non-scaling-stroke"})
+  : sv("path", {d: loopPath(P), fill: "none", stroke: C.panel2, "stroke-width": 24, "stroke-linejoin": "round", pathLength: 1});
+ // The fallback band draws in with a dash; a dashed closed path ends in square cuts instead of a join, so it goes once drawn.
+ if (!CALM && road) rib.style.animation = "fade .9s var(--ease) .15s both";
+ else if (!CALM) { rib.style.cssText = "stroke-dasharray:1;animation:draw 1.4s cubic-bezier(.16,1,.3,1) .2s both"; rib.addEventListener("animationend", () => { rib.style.cssText = ""; }, {once: true}); }
  M.line = sv("g", {"stroke-linecap": "butt"}); M.marks = sv("g"); M.cars = sv("g");
  M.cb = sv("circle", {fill: "none", stroke: C.cream}); M.ca = sv("circle", {fill: C.yellow, stroke: C.bg});
  M.cars.append(M.cb, M.ca); msvg.append(rib, M.line, M.marks, M.cars);
@@ -189,17 +228,26 @@ function mapLine() {
  if (!M.line || !A) return;
  // One path per run of samples with the same colour: a few dozen elements instead of one per 5 m.
  M.line.replaceChildren(); const tr = A, [z0, z1] = V.z, zoomed = z1 - z0 < LEN - 1;
+ // The lap's start and end are two passes over the line, a lap apart, so they are not joined. The trace
+ // stops at its last 5 m step before the line; that last stretch is drawn on along the car's heading.
+ const ok = i => tr.x[i] != null && tr.y[i] != null;
+ let end = N - 1;
+ while (end > 0 && !ok(end)) end--;
  let run = null;
  const flush = () => { if (run) M.line.append(sv("path", {d: run.d, fill: "none", stroke: run.c, "stroke-opacity": run.op, "stroke-width": 6, "stroke-linejoin": "round", "vector-effect": "non-scaling-stroke"})); run = null; };
- for (let i = 0; i < N - 1; i++) {
-  if (tr.x[i] == null || tr.x[i + 1] == null) { flush(); continue; }
+ for (let i = 0; i < end; i++) {
+  if (!ok(i) || !ok(i + 1)) { flush(); continue; }
   let c;
   if (V.line === "gap") { const s = ((delta[Math.min(N - 1, i + 2)] ?? 0) - (delta[Math.max(0, i - 2)] ?? 0)) / 4; c = s > .0012 ? C.red : s < -.0012 ? C.blue : C.coast; }
-  else if (V.line === "speed") { const v = ((tr.speed[i] ?? 0) - 70) / 200; c = v > .6 ? C.cream : v > .35 ? C.ink2 : C.ink3; }
   else { const br = tr.brake[i] || 0, th = tr.throttle[i] || 0; c = br > .05 ? C.red : th > .9 ? C.blue : th > .05 ? C.blue2 : C.coast; }
   const op = zoomed && (tr.distance[i] < z0 || tr.distance[i] > z1) ? .2 : 1;
   if (!run || run.c !== c || run.op !== op) { flush(); run = {c, op, d: `M${tr.x[i]},${-tr.y[i]}`}; }
   run.d += `L${tr.x[i + 1]},${-tr.y[i + 1]}`;
+ }
+ const rest = LEN - tr.distance[end];
+ if (run && end > 0 && ok(end - 1) && rest > 0 && rest <= 2 * (tr.distance[end] - tr.distance[end - 1])) {
+  const dx = tr.x[end] - tr.x[end - 1], dy = tr.y[end] - tr.y[end - 1], k = rest / (Math.hypot(dx, dy) || 1);
+  run.d += `L${tr.x[end] + dx * k},${-(tr.y[end] + dy * k)}`;
  }
  flush();
 }
@@ -241,9 +289,7 @@ function setView(v, anim) {
 // Marks are sized in screen pixels, so they only need rebuilding when the zoom changes, not on a pan.
 function applyView() { if (!vb) return; msvg.setAttribute("viewBox", `${vb.x} ${vb.y} ${vb.w} ${vb.h}`); if (Math.abs(vb.w - marksW) > marksW * 1e-3) mapMarks(); cars(); }
 function mapKey() {
- const a = A ? lapName(S.lapA) : "";
- const it = V.line === "gap" ? [[C.blue, t("key.gains", {lap: a})], [C.red, t("key.loses", {lap: a})], [C.coast, t("key.even")]]
-  : V.line === "speed" ? [[C.cream, t("key.fast")], [C.ink2, t("key.medium")], [C.ink3, t("key.slow")]]
+ const it = V.line === "gap" ? [[C.blue, t("key.awins")], [C.red, t("key.bwins")], [C.coast, t("key.even")]]
   : [[C.blue, t("key.full")], [C.blue2, t("key.part")], [C.red, t("key.brake")], [C.coast, t("key.coast")], [C.cream, t("key.bpoint"), 1]];
  $("key").replaceChildren(...it.map(([c, s, m]) => { const r = el("span"), i = el("i"); i.style.background = c; if (m) i.style.cssText += ";width:4px;height:14px;margin:0 7px"; r.append(i, s); return r; }));
  $("key").classList.toggle("hide", !V.key || !A);
@@ -258,7 +304,7 @@ function gapTool() {
  const body = $("gapbody"), W = body.clientWidth, H = body.clientHeight, [z0, z1] = V.z, svg = $("gsvg");
  axisX(W); svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.replaceChildren(); $("marks").replaceChildren();
  const secA = S.lapA ? S.lapA.trace.sectors || [] : [], secB = S.lapB ? S.lapB.trace.sectors || [] : [];
- $("secchips").replaceChildren(...secA.map((v, s) => {
+ $("secchips").replaceChildren(...(compare() ? secA : []).map((v, s) => {
   const c = el("span", {class: "chip"}), dv = compare() && secB[s] != null ? v - secB[s] : null;
   const b = el("b", {}, dv == null ? (v < 60 ? v.toFixed(3) : fmtLap(v)) : signed(dv, 3)); if (dv != null) b.style.color = dv > 0 ? C.red : C.blue;
   c.append(t("sector.n", {n: s + 1}) + " ", b); return c;
@@ -278,8 +324,7 @@ function gapTool() {
  }
  let dl = ""; for (let i = 0; i < N; i++) if (inR(i) && delta[i] != null) dl += (dl ? "L" : "M") + X(A.distance[i]).toFixed(1) + "," + Y(delta[i]).toFixed(1);
  svg.append(sv("path", {d: dl, fill: "none", stroke: C.cream, "stroke-width": 1.6, "stroke-linejoin": "round"}));
- const a = lapName(S.lapA);
- svg.append(sv("text", {x: 0, y: top + 10, "font-size": 12, fill: C.red}, t("gap.behind", {lap: a})), sv("text", {x: 0, y: bot - 2, "font-size": 12, fill: C.blue}, t("gap.ahead", {lap: a})));
+ svg.append(sv("text", {x: 0, y: top + 10, "font-size": 12, fill: C.red}, t("gap.behind")), sv("text", {x: 0, y: bot - 2, "font-size": 12, fill: C.blue}, t("gap.ahead")));
  // triangles mark the stretches that cost (▲ red) or win (▼ blue) the most; click one to go there
  const segs = MINI.map(g => ({...g, dd: dAt(g.d1) - dAt(g.d0)}));
  const picks = [...segs.filter(g => g.dd > .01).sort((p, q) => q.dd - p.dd).slice(0, 3), ...segs.filter(g => g.dd < -.01).sort((p, q) => p.dd - q.dd).slice(0, 2)];
@@ -365,11 +410,11 @@ function waiting() { const w = !S.history && S.live.state === "live" && !S.stint
 export function refreshLap() {
  derive(); waiting();
  if (S.screen !== "lap") return;
+ layout(); shelf();
  mapBase(); if (!V.follow || !vb) vb = fitBox(); applyView(); all(); setPlay(V.play);
 }
 
 export function showLap() {
- layout(); shelf();
  for (const [id, ic, col, name] of TOOLS) { $("h-" + id).innerHTML = icon(ic, col); $("h-" + id).append(t(name)); }
  refreshLap();
 }
@@ -379,14 +424,14 @@ export function initLap() {
  const mb = $("mapbody"); let pan = null;
  mb.addEventListener("wheel", e => { if (!vb) return; e.preventDefault(); const r = msvg.getBoundingClientRect(), f = Math.exp(e.deltaY * .0015), px = vb.x + (e.clientX - r.left) / r.width * vb.w, py = vb.y + (e.clientY - r.top) / r.height * vb.h;
   const w = clamp(vb.w * f, 100, fitBox().w * 1.4), k = w / vb.w; setView({x: px - (px - vb.x) * k, y: py - (py - vb.y) * k, w, h: vb.h * k}); }, {passive: false});
- mb.addEventListener("pointerdown", e => { if (e.button !== 0 || e.target.closest("button") || !vb) return; pan = {x: e.clientX, y: e.clientY, vb: {...vb}}; mb.setPointerCapture(e.pointerId); });
+ mb.addEventListener("pointerdown", e => { if (e.button !== 0 || e.target.closest("button") || !vb) return; e.preventDefault(); pan = {x: e.clientX, y: e.clientY, vb: {...vb}}; mb.setPointerCapture(e.pointerId); });
  mb.addEventListener("pointermove", e => { if (pan && !(e.buttons & 1)) pan = null; if (!pan) return; const k = upp(); setFollow(false); setView({...pan.vb, x: pan.vb.x - (e.clientX - pan.x) * k, y: pan.vb.y - (e.clientY - pan.y) * k}); });
  for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) mb.addEventListener(ev, () => pan = null);
  mb.addEventListener("dblclick", e => { if (!e.target.closest("button")) { setFollow(false); setView(fitBox(), true); } });
  $("fit").onclick = () => { setFollow(false); setView(fitBox(), true); };
  $("follow").onclick = () => { setFollow(!V.follow); if (V.follow && vb && vb.w > 600) { const k = 480 / vb.w; setView({...vb, w: vb.w * k, h: vb.h * k}); } cars(); };
  $("keyb").onclick = e => { V.key = !V.key; e.currentTarget.setAttribute("aria-pressed", V.key); mapKey(); };
- $("linedd").onclick = e => menu(e.currentTarget, [{v: "inputs", g: glyph("sq", C.red)}, {v: "gap", g: glyph("tri", C.yellow), off: !compare()}, {v: "speed", g: glyph("circle", C.cream)}]
+ $("linedd").onclick = e => menu(e.currentTarget, [{v: "inputs", g: glyph("sq", C.red)}, {v: "gap", g: glyph("tri", C.yellow), off: !compare()}]
   .map(it => ({...it, label: t("line." + it.v), on: V.line === it.v})), v => { V.line = v; mapLine(); mapMarks(); mapKey(); });
  $("lanedd").onclick = e => menu(e.currentTarget, Object.entries(LANE).map(([k, L]) => ({v: k, label: t("lane." + k), g: glyph(L.g[0], L.g[1]), on: V.lanes.includes(k)})),
   k => { V.lanes = V.lanes.includes(k) ? V.lanes.filter(x => x !== k) : Object.keys(LANE).filter(x => x === k || V.lanes.includes(x)); inputsTool(); tick(); }, true);
@@ -416,7 +461,9 @@ export function initLap() {
   if (e.code === "Space" && e.target.tagName !== "BUTTON") { e.preventDefault(); setPlay(!V.play); }
   if ((e.key === "ArrowRight" || e.key === "ArrowLeft") && A && e.target !== tl) { V.d = clamp(V.d + (e.key === "ArrowRight" ? 20 : -20), 0, LEN - 1); tick(); }
  });
- const redraw = () => { if (S.screen !== "lap" || !A) return; if (V.z[1] - V.z[0] >= LEN - 1 && !V.follow) vb = fitBox(); applyView(); axis(); tick(); };
+ // While a tool folds or opens the charts just stretch (preserveAspectRatio none); they redraw once the size settles.
+ let settle = 0;
+ const redraw = () => { clearTimeout(settle); settle = setTimeout(() => { if (S.screen !== "lap" || !A) return; if (V.z[1] - V.z[0] >= LEN - 1 && !V.follow) vb = fitBox(); applyView(); axis(); tick(); }, 120); };
  for (const id of ["lapwork", "t-map", "t-gap", "t-inp"]) new ResizeObserver(redraw).observe($(id));
  setPlay(false);
 }

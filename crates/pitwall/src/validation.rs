@@ -6,8 +6,9 @@
    the model rather than a setup effect it must explain.
 
    Real pairs come from StintMetrics: stints are grouped by (class, car
-   model signature, layout), ordered chronologically, and consecutive stints whose mechanical
-   setup changed are paired cell by cell where both have MIN_CELL_PASSES.
+   model signature, layout), ordered chronologically, and consecutive stints
+   on the same tyre compound whose mechanical setup changed are paired cell
+   by cell where both have MIN_CELL_PASSES.
    Lateral G is the cell's p95 |a_lat|, scored in cornering phases only;
    speed is the cell's median apex speed.  */
 
@@ -237,6 +238,8 @@ pub struct Stint {
     // Chronological sort key (LMU file names embed the UTC start time).
     pub label: String,
     pub setup: MechanicalSetup,
+    // Per-wheel tyre compound clicks; stints on different compounds never pair.
+    pub compound: Vec<i32>,
     pub cells: Vec<CellStats>,
 }
 
@@ -247,6 +250,7 @@ impl Stint {
             car_name: meta.car_name.clone(),
             label: label.into(),
             setup: meta.setup.mechanical_vector(),
+            compound: meta.setup.params.iter().filter(|(k, _)| k.starts_with("WM_COMPOUND")).map(|(_, p)| p.value).collect(),
             cells: metrics.cells_off_kerb(),
         }
     }
@@ -274,8 +278,8 @@ pub fn pair_stints(a: &Stint, b: &Stint) -> Vec<HoldoutPair> {
         .collect()
 }
 
-// Groups stints by key and pairs chronologically consecutive stints whose
-// mechanical setup changed.  Groups are numbered in key order.
+// Groups stints by key and pairs chronologically consecutive stints on the
+// same compound whose mechanical setup changed.  Groups are numbered in key order.
 pub fn holdout_pairs(stints: &[Stint]) -> Vec<(StintKey, Vec<GroupedPair>)> {
     let mut keys: Vec<&StintKey> = stints.iter().map(|s| &s.key).collect();
     keys.sort();
@@ -287,7 +291,7 @@ pub fn holdout_pairs(stints: &[Stint]) -> Vec<(StintKey, Vec<GroupedPair>)> {
             members.sort_by(|a, b| a.label.cmp(&b.label));
             let pairs = members
                 .windows(2)
-                .filter(|w| w[0].setup.max_abs_diff(&w[1].setup) > SETUP_CHANGE_EPS)
+                .filter(|w| w[0].compound == w[1].compound && w[0].setup.max_abs_diff(&w[1].setup) > SETUP_CHANGE_EPS)
                 .flat_map(|w| pair_stints(w[0], w[1]))
                 .map(|pair| GroupedPair { group, pair })
                 .collect();

@@ -1,7 +1,7 @@
 /* The app shell: navigation, the one-second poll on /api/state (live session, imports, updates), and the
    pages without tools of their own: Home, History, Driver, Settings, About. Lap Analysis lives in lap.js,
    Setup in setup.js. Sessions open from Home, History or the live game; S.history marks one opened by hand. */
-import {$, el, sv, fmtLap, fx, when, fmtStamp, api, ipc, LANGS, LANG, t, loadStrings, UNIT, setShortTracks, shortTrack, className, carName, showError,
+import {$, el, sv, loopPath, outlinePoints, fmtLap, fx, when, fmtStamp, api, ipc, LANGS, LANG, t, loadStrings, UNIT, setShortTracks, shortTrack, className, carName, showError,
  S, C, ICON, icon, heading, menu, seg, placeSegs} from "./state.js";
 import {loadStints, refreshLap, showLap, leaveLap, initLap} from "./lap.js";
 import {loadProposal, renderSetup} from "./setup.js";
@@ -146,12 +146,14 @@ async function loadHome() {
 
 // The track of the last session from its recorded outline, the start line marked.
 function outline(box, map) {
- const P = map.points.map(p => [p[1], -p[2]]); if (!P.length) return;
+ const P = outlinePoints(map); if (!P.length) return;
  const xs = P.map(p => p[0]), ys = P.map(p => p[1]), pad = 40, x0 = Math.min(...xs) - pad, y0 = Math.min(...ys) - pad;
  const svg = sv("svg", {viewBox: `${x0} ${y0} ${Math.max(...xs) + pad - x0} ${Math.max(...ys) + pad - y0}`, preserveAspectRatio: "xMidYMid meet", "aria-label": map.layout});
- const d = P.map((p, i) => `${i ? "L" : "M"}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join("") + "Z";
+ const d = loopPath(P);
+ const line = sv("path", {d, fill: "none", stroke: C.cream, "stroke-width": 5, "stroke-linejoin": "round", pathLength: 1, style: "stroke-dasharray:1;animation:draw 1.8s cubic-bezier(.16,1,.3,1) .3s both"});
+ line.addEventListener("animationend", () => line.removeAttribute("style"), {once: true});  // a dashed loop ends in square cuts at its start
  svg.append(sv("path", {d, fill: "none", stroke: C.panel2, "stroke-width": 26, "stroke-linejoin": "round"}),
-  sv("path", {d, fill: "none", stroke: C.cream, "stroke-width": 5, "stroke-linejoin": "round", pathLength: 1, style: "stroke-dasharray:1;animation:draw 1.8s cubic-bezier(.16,1,.3,1) .3s both"}),
+  line,
   sv("circle", {cx: P[0][0], cy: P[0][1], r: 13, fill: C.yellow}));
  box.replaceChildren(svg);
 }
@@ -288,8 +290,8 @@ function renderSettings() {
   row(t("settings.pressure"), null, seg(null, ch.pressure, ch.pressure, st.units.pressure, v => putSettings({units: {pressure: v}}))));
  if (langs.length > 1) units.append(row(t("settings.language"), null, seg(null, langs, langs.map(l => LANGS[l]), LANG, async v => { try { localStorage.setItem("autosetup.lang", v); } catch (e) {} await loadStrings(); renderNav(); show(S.screen); })));
  const tp = st.templates || {}, target = S.proposal && S.proposal.target;
- const tpl = (key, label, preview) => { const f = el("label", {class: "field"}), i = el("input", {type: "text", value: tp[key] || tp["default_" + key], spellcheck: "false", "aria-label": label});
-  i.onchange = async () => { await putSettings({templates: {[key]: i.value || tp["default_" + key]}}); S.proposal = null; if (S.screen === "setup") await loadProposal(); renderSettings(); }; f.append(i, el("span", {class: "prev"}, preview || "")); return row(label, f); };
+ const tpl = (key, label, preview) => { const f = el("label", {class: "field"}), i = el("input", {type: "text", value: tp[key] ?? tp["default_" + key], placeholder: key === "notes" ? t("settings.nonotes") : null, spellcheck: "false", "aria-label": label});
+  i.onchange = async () => { await putSettings({templates: {[key]: key === "notes" ? i.value : i.value || tp["default_" + key]}}); S.proposal = null; if (S.screen === "setup") await loadProposal(); renderSettings(); }; f.append(i, el("span", {class: "prev"}, preview || "")); return row(label, f); };
  const files = sec(t("settings.files"), tpl("name", t("settings.name"), target && target.file), tpl("notes", t("settings.desc"), target && target.notes));
  const data = sec(t("settings.data"));
  for (const f of st.folders) { const o = tb(t("settings.open")); o.disabled = !f.path; o.onclick = async () => { try { await api("/api/open-folder", {which: f.which}); } catch (e) { showError(e.message); } }; data.append(row(t(FOLDER[f.which] || f.which), el("span", {class: "path", title: f.path || ""}, f.path || "–"), o)); }

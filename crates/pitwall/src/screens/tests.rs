@@ -275,3 +275,56 @@ mod local {
         assert!(car.front.is_some() && car.rear.is_some());
     }
 }
+
+/* At the start/finish line: the outline closes within two steps, and every
+   flying lap's trace starts at the line on the track and runs to within one
+   step of the lap length.  A lap's two ends are separate passes over the line,
+   so they are not expected to meet.  */
+#[test]
+#[ignore = "requires local LMU recordings (PITWALL_TELEMETRY_DIR)"]
+fn traces_and_outlines_reach_the_line_on_real_recordings() {
+    use crate::chassis::CarClass;
+    use crate::metrics::laps::segment_laps;
+    use crate::metrics::signals::SteeringGeometry;
+    use crate::screens::trackmap::{build_track_map, TRACE_STEP_M};
+    let geometry = SteeringGeometry::from_setup(&CarSetup::default(), CarClass::parse("GT3"));
+    let (mut bad, mut laps_seen) = (Vec::new(), 0);
+    for path in crate::testdata::local_recordings() {
+        let Ok(rec) = DuckDbRecording::open_copy(&path) else { continue };
+        let Ok(laps) = segment_laps(&rec) else { continue };
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let Ok(Some(map)) = build_track_map(&rec, &laps, &name) else { continue };
+        let p = &map.points;
+        let seam = ((p[0][1] - p[p.len() - 1][1]).powi(2) + (p[0][2] - p[p.len() - 1][2]).powi(2)).sqrt();
+        if seam > 2.0 * STEP_M {
+            bad.push(format!("{name}: outline ends {seam:.1} m from its start"));
+        }
+        // Distance to the outline itself: the nearest of its segments, the closing one included.
+        let off = |q: (f64, f64)| {
+            (0..p.len()).map(|i| {
+                let (a, b) = (p[i], p[(i + 1) % p.len()]);
+                let (dx, dy) = (b[1] - a[1], b[2] - a[2]);
+                let k = (((q.0 - a[1]) * dx + (q.1 - a[2]) * dy) / (dx * dx + dy * dy).max(1e-9)).clamp(0.0, 1.0);
+                ((a[1] + k * dx - q.0).powi(2) + (a[2] + k * dy - q.1).powi(2)).sqrt()
+            }).fold(f64::MAX, f64::min)
+        };
+        for lap in laps.iter().filter(|l| l.is_flying()) {
+            laps_seen += 1;
+            let tr = lap_trace(&rec, lap, Some(&map), &geometry).unwrap();
+            let at = |i: usize| Some((tr.x[i]?, tr.y[i]?));
+            let Some(first) = at(0) else {
+                bad.push(format!("{name} lap at {:.0}s: no position at the line", lap.start.raw()));
+                continue;
+            };
+            let short = map.length - tr.distance.last().copied().unwrap_or(0.0);
+            let first_off = (0..4).filter_map(at).chain([first]).map(off).fold(0.0, f64::max);
+            if short > TRACE_STEP_M + 1.0 || first_off > 8.0 {
+                bad.push(format!("{name} lap at {:.0}s: trace stops {short:.1} m before the line, first points {first_off:.1} m off the outline", lap.start.raw()));
+            }
+        }
+    }
+    assert!(laps_seen > 0, "no flying laps in the recordings");
+    assert!(bad.is_empty(), "{} problems in {laps_seen} laps:
+{}", bad.len(), bad.join("
+"));
+}

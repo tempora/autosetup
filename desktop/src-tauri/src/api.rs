@@ -161,7 +161,8 @@ pub fn call(app: &Arc<App>, path: &str, body: Option<Value>) -> Reply {
                             templates.insert(k.to_string(), v.trim().to_string());
                         }
                     }
-                    templates.retain(|_, v| !v.is_empty());
+                    // An empty name falls back to the default (a file needs one); empty notes stay empty.
+                    templates.retain(|k, v| k == "notes" || !v.is_empty());
                     store.put_setting("templates", &templates).map_err(err)?;
                 }
             }

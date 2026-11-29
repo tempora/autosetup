@@ -42,6 +42,22 @@ fn post(app: &Arc<App>, path: &str, body: Value) -> Value {
     call(app, path, Some(body.clone())).unwrap_or_else(|e| panic!("POST {path} {body}: {e}"))
 }
 
+// A description can be cleared; a cleared file name falls back to the default.
+#[test]
+fn empty_description_is_kept_and_empty_name_is_not() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target").join(format!("templates_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let app = Arc::new(App::open(root.join("pitwall.duckdb"), None, None).unwrap());
+    post(&app, "/api/settings", json!({"templates": {"name": "{track} {n}", "notes": "from {stint}"}}));
+    let s = post(&app, "/api/settings", json!({"templates": {"name": "  ", "notes": ""}}));
+    assert_eq!(s["templates"]["notes"], "");
+    assert!(s["templates"]["name"].is_null());
+    assert_eq!(get(&app, "/api/settings")["templates"]["notes"], "");
+    drop(app);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 #[ignore = "requires local LMU recordings and saved setups (PITWALL_TELEMETRY_DIR)"]
 fn every_route_answers_on_real_recordings() {
