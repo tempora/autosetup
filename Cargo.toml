@@ -5,7 +5,7 @@ members = ["crates/pitwall"]
 exclude = ["desktop/src-tauri"]
 
 [workspace.package]
-version = "0.5.0-dev"
+version = "1.0.0"
 edition = "2021"
 rust-version = "1.90"
 license = "Apache-2.0"
