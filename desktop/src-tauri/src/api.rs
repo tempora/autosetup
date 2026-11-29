@@ -83,7 +83,7 @@ pub fn call(app: &Arc<App>, path: &str, body: Option<Value>) -> Reply {
     let q = Query::parse(q);
     match (route, body) {
         ("/api/health", None) => Ok(json!({"ok": true, "ui": "tauri"})),
-        ("/api/state", None) => Ok(json!({"ui": "tauri", "watcher": *app.status(), "live": open_session(app)?, "recomputing": app.status().recomputing,
+        ("/api/state", None) => Ok(json!({"ui": crate::webdir::stamp(), "watcher": *app.status(), "live": open_session(app)?, "recomputing": app.status().recomputing,
                                           "update": *app.updates.state()})),
         ("/api/live", None) => to_json(open_session(app)?),
         ("/api/sessions", None) => Ok(json!({"sessions": sessions(&app.store().usable_stints().map_err(err)?)})),

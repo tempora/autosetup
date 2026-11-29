@@ -13,8 +13,9 @@
 //!
 //! The `debug-build` feature makes "autosetup debug" (desktop\build.ps1
 //! -Flavour debug): it runs beside the installed app with its own data
-//! folder (%LOCALAPPDATA%\autosetup debug) and database, and About names the
-//! branch and commit it was built from.
+//! folder (%LOCALAPPDATA%\autosetup debug) and database, About names the
+//! branch and commit it was built from, and the window shows web/ from that
+//! checkout live (webdir.rs).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -22,6 +23,7 @@ mod api;
 mod app;
 mod live;
 mod updates;
+mod webdir;
 #[cfg(test)]
 mod tests;
 
@@ -99,6 +101,8 @@ async fn tokio_sleep(d: Duration) {
 }
 
 fn main() {
+    let mut context = tauri::generate_context!();
+    webdir::use_checkout(&mut context);
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![api, update_check, update_dismiss, update_install])
@@ -120,6 +124,6 @@ fn main() {
             tauri_app.manage(app);
             Ok(())
         })
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running autosetup");
 }
