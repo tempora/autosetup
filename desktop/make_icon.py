@@ -1,5 +1,5 @@
 """Draw the app icon source (icon.png, 1024 px): a circuit loop in lap B's orange with lap
-A's blue marker on the dark background. `npx tauri icon icon.png` makes the rest.
+A's blue marker on the dark background. `cargo tauri icon icon.png` makes the rest.
 
     .venv\\Scripts\\python desktop\\make_icon.py
 """

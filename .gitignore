@@ -5,7 +5,6 @@ __pycache__/
 *.duckdb
 *.duckdb.wal
 build/
-desktop/node_modules/
 desktop/src-tauri/target/
 desktop/src-tauri/gen/
 dist/

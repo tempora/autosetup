@@ -18,6 +18,8 @@ param(
     [switch]$Publish
 )
 $ErrorActionPreference = "Stop"
+# Show cargo's progress bar even when the output is piped.
+if (-not $env:CARGO_TERM_PROGRESS_WHEN) { $env:CARGO_TERM_PROGRESS_WHEN = "always" }
 $root = Split-Path $PSScriptRoot
 $repo = "tempora/autosetup"
 $tauriArgs = @()
@@ -33,7 +35,7 @@ if ($Flavour -eq "debug") {
 } else {
     $key = if ($env:TAURI_SIGNING_PRIVATE_KEY_PATH) { $env:TAURI_SIGNING_PRIVATE_KEY_PATH } else { Join-Path $env:USERPROFILE ".tauri\autosetup.key" }
     if (-not (Test-Path $key) -or -not (Test-Path "$key.pub")) {
-        throw "No updater signing key at $key. Create it once with: npx tauri signer generate -w `"$key`" (keep it and its password safe: every future update must be signed with it)"
+        throw "No updater signing key at $key. Create it once with: cargo tauri signer generate -w `"$key`" (keep it and its password safe: every future update must be signed with it)"
     }
     if ($Publish -and -not $Notes) { throw "-Publish needs -Notes <file> with the release notes" }
     $env:TAURI_SIGNING_PRIVATE_KEY = (Get-Content -Raw $key).Trim()
@@ -44,9 +46,9 @@ if ($Flavour -eq "debug") {
 }
 Push-Location $PSScriptRoot
 try {
-    npm install --no-audit --no-fund
-    if ($LASTEXITCODE -ne 0) { throw "npm install failed" }
-    npx tauri build @tauriArgs
+    cargo tauri --version *> $null
+    if ($LASTEXITCODE -ne 0) { throw "The Tauri CLI is missing. Install it once with: cargo install tauri-cli --version 2.12.1 --locked" }
+    cargo tauri build @tauriArgs
     if ($LASTEXITCODE -ne 0) { throw "tauri build failed" }
 } finally {
     Pop-Location
