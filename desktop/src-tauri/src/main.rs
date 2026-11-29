@@ -35,7 +35,8 @@ use pitwall::lmu::paths::find_install;
 use pitwall::store::watch::Watcher;
 use pitwall::store::STORE_FILE;
 use serde_json::Value;
-use tauri::{AppHandle, Manager, State};
+use tauri::image::Image;
+use tauri::{AppHandle, Manager, State, Theme, WindowEvent};
 
 use crate::app::{App, WATCH_EVERY};
 
@@ -100,13 +101,35 @@ async fn tokio_sleep(d: Duration) {
     let _ = tauri::async_runtime::spawn_blocking(move || std::thread::sleep(d)).await;
 }
 
+const ICON_LIGHT: &[u8] = include_bytes!("../icons/icon-light.png");
+const ICON_DARK: &[u8] = include_bytes!("../icons/icon-dark.png");
+
+fn apply_theme_icon(win: &tauri::Window, theme: Theme) {
+    let bytes = match theme {
+        Theme::Light => ICON_LIGHT,
+        _ => ICON_DARK,
+    };
+    if let Ok(img) = Image::from_bytes(bytes) {
+        let _ = win.set_icon(img);
+    }
+}
+
 fn main() {
     let mut context = tauri::generate_context!();
     webdir::use_checkout(&mut context);
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![api, update_check, update_dismiss, update_install])
+        .on_window_event(|win, event| {
+            if let WindowEvent::ThemeChanged(theme) = event {
+                apply_theme_icon(win, *theme);
+            }
+        })
         .setup(|tauri_app| {
+            if let Some(win) = tauri_app.get_webview_window("main") {
+                let theme = win.theme().unwrap_or(Theme::Dark);
+                apply_theme_icon(&win.as_ref().window(), theme);
+            }
             let paths = find_install().ok();
             let app = Arc::new(App::open(data_dir().join(STORE_FILE), paths, BUILD)?);
             if app.paths.is_none() {
