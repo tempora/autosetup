@@ -68,6 +68,11 @@ pub struct CornerPrediction {
 
 pub trait MechanicalModel {
     fn evaluate(&self, setup: &MechanicalSetup, state: CornerState) -> CornerPrediction;
+
+    // Ratio of aerodynamic drag (Cd·A) of `cand` relative to `base`.
+    fn drag_ratio(&self, _cand: &MechanicalSetup, _base: &MechanicalSetup) -> f64 {
+        1.0
+    }
 }
 
 // Declares the switchable physics terms once: the Term enum, the Terms flag
@@ -138,6 +143,10 @@ impl Default for Terms {
     }
 }
 
+fn default_drag_wing_span() -> f64 { 0.16 }
+fn default_drag_front_wing_span() -> f64 { 0.05 }
+fn default_drag_rake_gain() -> f64 { 0.04 }
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct VehicleParams {
     pub mass_kg: f64,
@@ -159,6 +168,13 @@ pub struct VehicleParams {
     pub aero_front_base: f64,
     pub aero_rake_gain: f64,
     pub aero_wing_balance_gain: f64,
+    // Fractional Cd·A swing across rear wing [0, 1], front wing [0, 1], and rake.
+    #[serde(default = "default_drag_wing_span")]
+    pub aero_drag_wing_span: f64,
+    #[serde(default = "default_drag_front_wing_span")]
+    pub aero_drag_front_wing_span: f64,
+    #[serde(default = "default_drag_rake_gain")]
+    pub aero_drag_rake_gain: f64,
     pub understeer_gain_deg: f64,
     pub diff_gain_deg: f64,
 }
@@ -186,6 +202,9 @@ impl VehicleParams {
             aero_front_base: 0.44,
             aero_rake_gain: 0.08,
             aero_wing_balance_gain: -0.06,
+            aero_drag_wing_span: 0.16,
+            aero_drag_front_wing_span: 0.05,
+            aero_drag_rake_gain: 0.04,
             understeer_gain_deg: 6.0,
             diff_gain_deg: 0.6,
         }
@@ -210,6 +229,9 @@ impl VehicleParams {
             aero_front_base: 0.42,
             aero_rake_gain: 0.10,
             aero_wing_balance_gain: -0.08,
+            aero_drag_wing_span: 0.18,
+            aero_drag_front_wing_span: 0.06,
+            aero_drag_rake_gain: 0.05,
             understeer_gain_deg: 5.0,
             diff_gain_deg: 0.5,
         }
@@ -240,6 +262,9 @@ impl VehicleParams {
             aero_front_base: 0.43,
             aero_rake_gain: 0.10,
             aero_wing_balance_gain: -0.06,
+            aero_drag_wing_span: 0.15,
+            aero_drag_front_wing_span: 0.05,
+            aero_drag_rake_gain: 0.04,
             understeer_gain_deg: 5.0,
             diff_gain_deg: 0.5,
         }
@@ -399,9 +424,21 @@ impl QssModel {
             CornerPhase::Braking | CornerPhase::Mid => 0.0,
         }
     }
+    pub fn drag_factor(&self, setup: &MechanicalSetup) -> f64 {
+        let p = &self.params;
+        let rake = setup.ride_height.rear - setup.ride_height.front;
+        (1.0 + p.aero_drag_wing_span * (setup.wing - 0.5)
+            + p.aero_drag_front_wing_span * (setup.front_wing - 0.5)
+            + p.aero_drag_rake_gain * rake)
+            .max(0.5)
+    }
 }
 
 impl MechanicalModel for QssModel {
+    fn drag_ratio(&self, cand: &MechanicalSetup, base: &MechanicalSetup) -> f64 {
+        self.drag_factor(cand) / self.drag_factor(base).max(1e-6)
+    }
+
     fn evaluate(&self, setup: &MechanicalSetup, state: CornerState) -> CornerPrediction {
         let p = &self.params;
         let v = state.speed.raw().max(0.0);

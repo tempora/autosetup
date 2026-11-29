@@ -118,11 +118,10 @@ pub struct BalanceTarget {
 }
 
 impl BalanceTarget {
-    /* Anchors the target balance on a locked fingerprint if present, else on the
-       stint's measured ua corrected by its limit-saturation bias (front push ->
-       ask for rotation; rear countersteer/overshoot/TC -> ask for stability),
-       then shifts every covered cell by the feel sliders as a pure relative
-       delta.  */
+    /* Anchors the target balance on a locked fingerprint if present, else on
+       the class fast-neutral understeer-angle window (with straight-line
+       braking anchored on the stint as driven), then shifts every covered cell
+       by the feel sliders as a pure relative delta.  */
     pub fn new(class: CarClass, stint: &[CellStats], fingerprint: Option<&[CellStats]>, sliders: Sliders) -> Self {
         let sliders = sliders.clamped(class);
         let resolution = |cell: BalanceCell| -> f64 {
@@ -142,15 +141,14 @@ impl BalanceTarget {
             .filter_map(|cell| {
                 let fp = fingerprint.and_then(|fs| fs.iter().find(|c| c.cell == cell));
                 let st = stint.iter().find(|c| c.cell == cell);
-                let limit_target = |c: &CellStats| (c.ua - c.limit_bias(), class.feel_tolerance());
                 let (base_centre, base_tol) = match anchor {
                     Anchor::Fingerprint => fp
                         .map(|c| (c.ua, class.feel_tolerance()))
-                        .or_else(|| st.map(limit_target))
-                        .or_else(|| class.fast_neutral(cell))?,
-                    Anchor::FastNeutral => st
-                        .map(limit_target)
-                        .or_else(|| class.fast_neutral(cell))?,
+                        .or_else(|| class.fast_neutral(cell))
+                        .or_else(|| st.map(|c| (c.ua, class.feel_tolerance())))?,
+                    Anchor::FastNeutral => class
+                        .fast_neutral(cell)
+                        .or_else(|| st.map(|c| (c.ua, class.feel_tolerance())))?,
                 };
                 let shift: f64 = FeelAxis::ALL.iter().map(|&a| a.weight(cell) * effective.get(a).raw()).sum();
                 let mut tol = base_tol.raw();

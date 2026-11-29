@@ -440,8 +440,8 @@ impl Store {
         Ok(())
     }
 
-    // The sliders set on a stint; centred when none are.
-    pub fn sliders(&self, file_name: &str) -> Result<Sliders, StoreError> {
+    // Explicit sliders row for a stint, if any.
+    fn own_sliders(&self, file_name: &str) -> Result<Option<Sliders>, StoreError> {
         use crate::units::Degrees;
         let row = self
             .conn
@@ -449,7 +449,28 @@ impl Store {
                 Ok((r.get::<_, f64>(0)?, r.get::<_, f64>(1)?, r.get::<_, f64>(2)?))
             })
             .optional()?;
-        Ok(row.map_or_else(Sliders::default, |(f, r, s)| Sliders { front: Degrees::new(f), rear: Degrees::new(r), fast: Degrees::new(s) }))
+        Ok(row.map(|(f, r, s)| Sliders { front: Degrees::new(f), rear: Degrees::new(r), fast: Degrees::new(s) }))
+    }
+
+    // The sliders set on a stint; centred when none are.
+    pub fn sliders(&self, file_name: &str) -> Result<Sliders, StoreError> {
+        Ok(self.own_sliders(file_name)?.unwrap_or_default())
+    }
+
+    // Sliders for a stint, inheriting the latest earlier stint's sliders for
+    // the same car and layout when this stint has no explicit row of its own.
+    pub fn effective_sliders(&self, stint: &StoredStint) -> Result<Sliders, StoreError> {
+        if let Some(s) = self.own_sliders(&stint.file_name)? {
+            return Ok(s);
+        }
+        let history = self.stints_of(&stint.signature, &stint.meta.layout)?;
+        let upto = history.iter().position(|s| s.file_name == stint.file_name).unwrap_or(history.len());
+        for earlier in history[..upto].iter().rev() {
+            if let Some(s) = self.own_sliders(&earlier.file_name)? {
+                return Ok(s);
+            }
+        }
+        Ok(Sliders::default())
     }
 
     // -- locks ---------------------------------------------------------------
@@ -552,6 +573,10 @@ impl Store {
         let m = base.usable().expect("base stints are usable");
         let cells = m.cells_off_kerb();
         let (model, verification) = model_for_car(m.class, &base.signature);
+        let sliders = match self.own_sliders(file_name)? {
+            Some(s) => s,
+            None => self.effective_sliders(&base)?,
+        };
         let proposal = plan(&model, &PlanInput {
             class: m.class,
             setup: &base.meta.setup,
@@ -559,7 +584,7 @@ impl Store {
             summary: &m.summary,
             damper_history: &damper_history,
             fingerprint: fingerprint.as_ref().map(|f| f.cells.as_slice()),
-            sliders: self.sliders(file_name)?,
+            sliders,
             flags,
             toggles,
             locks: self.locks(&base.signature, &base.meta.layout)?,

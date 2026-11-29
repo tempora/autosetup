@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::chassis::{BalanceCell, CornerPhase};
 use crate::metrics::balance::CellStats;
+use crate::metrics::summary::StintSummary;
 use crate::opt::space::{Candidate, DimKind, Space};
 use crate::opt::target::{BalanceTarget, CellTarget};
 use crate::physics::{CornerState, MechanicalModel};
@@ -43,6 +44,9 @@ const DIM_COST: f64 = 0.003;
 // Keeps balance dominant over pace outside the band while preserving a strict
 // total order across candidates.
 const EXCESS_WEIGHT: f64 = 0.25;
+// Effective share of terminal-speed gain (v ∝ CdA^(-1/3)) realised across
+// full-throttle straights (acceleration phase + terminal cruise).
+const STRAIGHT_V_EFF: f64 = 0.55;
 const MAX_STEPS: usize = 20;
 pub const HINT_MIN: f64 = 0.003;
 pub const COUNTERSTEER_S_PER_PASS: f64 = 0.05;
@@ -116,8 +120,11 @@ pub struct Evaluated {
     pub candidate: Candidate,
     pub cells: Vec<CellPrediction>,
     pub band_excess: f64,
-    // Share of cornering time saved against the stint as driven.
+    // Share of cornering-equivalent time saved against the stint as driven (corners + straights).
     pub pace: f64,
+    // Predicted top-speed change (km/h) from aerodynamic drag delta, when v_max is measured.
+    #[serde(default)]
+    pub v_max_delta_kmh: Option<f64>,
     pub clicks: i32,
     pub failed: Vec<Gate>,
 }
@@ -153,6 +160,7 @@ pub struct Solver<'a, M: MechanicalModel> {
     pub model: &'a M,
     pub space: &'a Space,
     pub cells: &'a [CellStats],
+    pub summary: &'a StintSummary,
     pub target: &'a BalanceTarget,
     pub flags: &'a DriverFlags,
     pub toggles: Toggles,
@@ -200,11 +208,26 @@ impl<M: MechanicalModel> Solver<'_, M> {
         let clicks: i32 = cand.iter().zip(&base_idx).map(|(a, b)| (a - b).abs()).sum();
         let dims_moved = cand.iter().zip(&base_idx).filter(|(a, b)| a != b).count() as f64;
         let cornering: f64 = cells.iter().filter(|p| p.cell.phase != CornerPhase::Braking).map(|p| p.weight).sum();
+        let base_mv = self.space.setup.mechanical_vector();
+        let cand_mv = self.space.mechanical(cand);
+        let drag_ratio = self.model.drag_ratio(&cand_mv, &base_mv);
+        let v_max_frac = drag_ratio.powf(-1.0 / 3.0) - 1.0;
+        let straight_weight = match (self.summary.straight_time_s, self.summary.flying_laps) {
+            (Some(st), laps) if laps > 0 => {
+                let corner_s: f64 = self.usable().iter().filter(|c| c.cell.phase != CornerPhase::Braking).map(|c| c.time_s.raw()).sum();
+                let corner_per_lap = (corner_s / laps as f64).max(10.0);
+                (st / corner_per_lap).clamp(0.15, 2.5)
+            }
+            _ => 0.5,
+        };
+        let straight_pace = straight_weight * STRAIGHT_V_EFF * v_max_frac;
+        let v_max_delta_kmh = self.summary.v_max_ms.map(|v| v * 3.6 * v_max_frac);
         let pace = cells
             .iter()
             .filter(|p| p.cell.phase != CornerPhase::Braking && p.measured_lat.raw() > 0.0)
             .map(|p| p.weight / cornering.max(1e-9) * 0.5 * ((p.predicted_lat - p.measured_lat) / p.measured_lat))
             .sum::<f64>()
+            + straight_pace
             - CHANGE_COST * f64::from(clicks)
             - DIM_COST * dims_moved;
 
@@ -233,7 +256,7 @@ impl<M: MechanicalModel> Solver<'_, M> {
         {
             failed.push(Gate::Countersteer);
         }
-        Evaluated { candidate: cand.to_vec(), cells, band_excess, pace, clicks, failed }
+        Evaluated { candidate: cand.to_vec(), cells, band_excess, pace, v_max_delta_kmh, clicks, failed }
     }
 
     fn repeats_undrivable(&self, cand: &[i32]) -> bool {

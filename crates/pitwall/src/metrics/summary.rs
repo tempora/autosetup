@@ -23,6 +23,8 @@ use crate::setup::CarSetup;
 
 const MOVING_MS: f64 = 20.0;
 const MIN_SPEED: f64 = 15.0;
+const STRAIGHT_MIN_MS: f64 = 45.0;
+const STRAIGHT_MAX_LAT_G: f64 = 0.6;
 const BOTTOMING_MM: f64 = 1.0;
 const MIN_RUN_S: f64 = 0.2;
 const PACKER_FLAT: f64 = 0.25;
@@ -42,6 +44,13 @@ pub struct StintSummary {
     pub tc_s: Option<f64>,
     pub tc_events: Option<f64>,
     pub cs_exit: Option<f64>,
+    // Mean flying-lap 99th-percentile speed (m/s) and high-speed full-throttle straight time (s).
+    #[serde(default)]
+    pub v_max_ms: Option<f64>,
+    #[serde(default)]
+    pub straight_time_s: Option<f64>,
+    #[serde(default)]
+    pub lap_time_s: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -56,6 +65,9 @@ struct LapNumbers {
     tc_s: f64,
     tc_events: f64,
     cs_exit: f64,
+    v_max_ms: f64,
+    straight_time_s: f64,
+    lap_time_s: f64,
 }
 
 fn wheel_of<F: Fn(&Wheel<f64>) -> f64>(rows: &[Wheel<f64>], f: F) -> Vec<f64> {
@@ -182,6 +194,19 @@ fn lap_numbers(sig: &Signals, per: &SampleBalance, range: std::ops::Range<usize>
         let x: Vec<f64> = sig.third.as_ref()?.get(range.clone())?.iter().map(|a| if axle == 0 { a.front } else { a.rear } * 1e3).collect();
         Some(x.iter().filter(|&&v| v >= c).count() as f64 / x.len().max(1) as f64)
     });
+    let lap_speeds: Vec<f64> = range.clone().map(|i| sig.speed[i]).filter(|v| v.is_finite()).collect();
+    let v_max_ms = quantile(&lap_speeds, 0.99).unwrap_or(0.0);
+    let straight_time_s = range
+        .clone()
+        .filter(|&i| {
+            sig.throttle[i] >= 0.90
+                && sig.brake[i] <= 0.05
+                && sig.a_lat[i].abs() < STRAIGHT_MAX_LAT_G
+                && sig.speed[i] > STRAIGHT_MIN_MS
+        })
+        .count() as f64
+        * DT;
+    let lap_time_s = range.len() as f64 * DT;
     Some(LapNumbers {
         t_crown: treads.and_then(|t| t.0),
         t_spread: treads.and_then(|t| t.1),
@@ -193,6 +218,9 @@ fn lap_numbers(sig: &Signals, per: &SampleBalance, range: std::ops::Range<usize>
         tc_s: tc.iter().filter(|&&b| b).count() as f64 * DT,
         tc_events: tc.windows(2).filter(|w| !w[0] && w[1]).count() as f64,
         cs_exit: runs(&on_power_counter).into_iter().filter(|(a, b)| b - a + 1 >= min_run).count() as f64,
+        v_max_ms,
+        straight_time_s,
+        lap_time_s,
     })
 }
 
@@ -235,5 +263,8 @@ pub fn summarise(sig: &Signals, per: &SampleBalance, laps: &[Lap], setup: &CarSe
         tc_s: avg(&|r| Some(r.tc_s)),
         tc_events: avg(&|r| Some(r.tc_events)),
         cs_exit: avg(&|r| Some(r.cs_exit)),
+        v_max_ms: avg(&|r| Some(r.v_max_ms)),
+        straight_time_s: avg(&|r| Some(r.straight_time_s)),
+        lap_time_s: avg(&|r| Some(r.lap_time_s)),
     }
 }

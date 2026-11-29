@@ -136,6 +136,7 @@ pub fn call(app: &Arc<App>, path: &str, body: Option<Value>) -> Reply {
                 let store = app.store();
                 let base = store.plan_for(&file_of(&store, stint)?, Toggles::default()).map_err(err)?.ok_or("no proposal for this stint")?.base;
                 store.lock_fingerprint(&base).map_err(err)?;
+                store.set_sliders(&base.file_name, Sliders::default()).map_err(err)?;
             }
             target(app, stint)
         }
@@ -253,7 +254,7 @@ fn feedback(app: &App, stint: i64, axis: &str, value: f64) -> Reply {
         let store = app.store();
         let s = store.stint_by_id(stint).map_err(err)?.ok_or("no such stint")?;
         let span = CarClass::parse(&s.meta.car_class).feel_step().raw() * RANGE_STEPS;
-        let now: Sliders = store.sliders(&s.file_name).map_err(err)?;
+        let now: Sliders = store.effective_sliders(&s).map_err(err)?;
         store.set_sliders(&s.file_name, now.with(axis, Degrees::new(value.clamp(-span, span)))).map_err(err)?;
     }
     target(app, stint)

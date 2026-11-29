@@ -20,6 +20,7 @@ use crate::setup::{CarSetup, MechanicalSetup};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum DimKind {
     FrontWing,
+    RearWing,
     RideHeightFront,
     RideHeightRear,
     ArbFront,
@@ -39,11 +40,11 @@ pub enum DimKind {
 }
 
 impl DimKind {
-    // Rear wing is excluded from the pure-mechanical QSS search until a
-    // calibrated drag model exists; front wing is searched purely as an
-    // aero-balance lever (no drag-less downforce inflation).
-    pub const ALL: [Self; 17] = [
+    // Front wing acts as an aero-balance lever; rear wing shifts aero balance
+    // and total downforce, balanced in solve.rs against a straight-line drag cost.
+    pub const ALL: [Self; 18] = [
         Self::FrontWing,
+        Self::RearWing,
         Self::RideHeightFront,
         Self::RideHeightRear,
         Self::ArbFront,
@@ -65,6 +66,7 @@ impl DimKind {
     pub const fn keys(self) -> &'static [&'static str] {
         match self {
             Self::FrontWing => &["VM_FRONT_WING"],
+            Self::RearWing => &["VM_REAR_WING"],
             Self::RideHeightFront => &["WM_RIDEHEIGHT-W_FL", "WM_RIDEHEIGHT-W_FR"],
             Self::RideHeightRear => &["WM_RIDEHEIGHT-W_RL", "WM_RIDEHEIGHT-W_RR"],
             Self::ArbFront => &["VM_FRONT_ANTISWAY"],
@@ -96,7 +98,8 @@ impl DimKind {
             | Self::ToeRear
             | Self::DiffPower
             | Self::DiffCoast => 1,
-            Self::RideHeightFront
+            Self::RearWing
+            | Self::RideHeightFront
             | Self::RideHeightRear
             | Self::SlowBumpFront
             | Self::SlowBumpRear
@@ -114,6 +117,7 @@ impl DimKind {
     pub const fn label(self) -> &'static str {
         match self {
             Self::FrontWing => "front wing",
+            Self::RearWing => "rear wing",
             Self::RideHeightFront => "front ride height",
             Self::RideHeightRear => "rear ride height",
             Self::ArbFront => "front anti-roll bar",

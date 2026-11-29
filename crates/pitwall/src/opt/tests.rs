@@ -232,6 +232,9 @@ fn aero_trim_steps_wing_toward_target_and_feeds_qss_balance() {
     let mut base = Case::new();
     for c in &mut base.cells {
         c.front_push_s = Seconds::ZERO;
+        if let Some((centre, _)) = CarClass::Gt3.fast_neutral(c.cell) {
+            c.ua = centre;
+        }
     }
     let keep = base.run();
     assert!(rule(&keep, Rule::AeroTrim).is_empty());
@@ -268,7 +271,7 @@ fn aero_trim_steps_wing_toward_target_and_feeds_qss_balance() {
 }
 
 #[test]
-fn default_fast_neutral_fixes_understeer_without_touching_sliders_and_never_moves_wing() {
+fn default_fast_neutral_fixes_understeer_and_drops_rear_wing() {
     let p = Case::new().run();
     assert_eq!(p.target.anchor, Anchor::FastNeutral);
     assert_eq!(p.solution.outcome, Outcome::Changed, "{}", explain(&p));
@@ -277,7 +280,19 @@ fn default_fast_neutral_fixes_understeer_without_touching_sliders_and_never_move
     let mid_after: f64 = p.solution.chosen.cells.iter().filter(|c| c.cell.phase == CornerPhase::Mid).map(|c| c.predicted_ua.raw()).sum();
     assert!(mid_after < mid_before - 0.05, "fast-neutral did not reduce understeer wash: {mid_before:.3} -> {mid_after:.3}\n{}", explain(&p));
     let out = p.setup_from(&Case::new().setup);
-    assert_eq!(out.params["VM_REAR_WING"].value, 5, "drag-blind QSS must not alter rear wing");
+    assert!(out.params["VM_REAR_WING"].value < 5, "high-speed understeer should reduce rear wing: {}", out.params["VM_REAR_WING"].value);
+}
+
+#[test]
+fn straight_line_aero_drag_predicts_top_speed_gain_and_weights_by_straight_time() {
+    let mut spa = Case::new();
+    spa.summary.flying_laps = 3;
+    spa.summary.v_max_ms = Some(74.0); // ~266 km/h
+    spa.summary.straight_time_s = Some(65.0);
+    let p_spa = spa.run();
+    let dv = p_spa.solution.chosen.v_max_delta_kmh.expect("v_max_delta_kmh should be populated");
+    assert!(dv > 1.0, "dropping rear wing on a high-straight track must predict higher top speed, got {dv:+.2} km/h");
+    assert!(explain(&p_spa).effect.iter().any(|l| l.starts_with("Top speed:")), "Why? should report top speed delta");
 }
 
 #[test]
@@ -310,10 +325,13 @@ fn opposing_front_and_rear_targets_do_not_deadlock_balance_gate() {
         .slider(FeelAxis::Front, -2.0)
         .slider(FeelAxis::Rear, 0.8)
         .slider(FeelAxis::Fast, -1.2);
-    // Clean baseline (no saturation) so opposing sliders ask for sharper turn-in
+    // Clean neutral baseline so opposing sliders ask for sharper turn-in
     // AND safer exit simultaneously.
     for c in &mut case.cells {
         c.front_push_s = Seconds::ZERO;
+        if let Some((centre, _)) = CarClass::Gt3.fast_neutral(c.cell) {
+            c.ua = centre;
+        }
     }
     let (model, verification) = crate::physics::calibration::model_for_car(CarClass::Gt3, "6b630ff63cba95bd");
     let p = plan(
@@ -489,10 +507,15 @@ fn kerbs_unstable_softens_a_fast_damper_and_never_stiffens_one() {
 
 #[test]
 fn slow_damper_moves_that_add_turn_in_understeer_are_held_by_the_balance_band() {
-    // The fast-neutral target wants less turn-in understeer than the stint has;
-    // the main block cannot reach it, so anything adding entry understeer is out.
-    let p = Case::new().run();
-    assert!(p.solution.chosen.band_excess > 0.0);
+    // Entry understeer with slow-bump locked in QSS leaves slow-damper candidates
+    // for the damper planner, which must reject any move adding turn-in understeer.
+    let mut case = Case::new();
+    for c in &mut case.cells {
+        if let Some((centre, _)) = CarClass::Gt3.fast_neutral(c.cell) {
+            c.ua = if c.cell.phase == CornerPhase::Entry { centre + Degrees::new(0.40) } else { centre };
+        }
+    }
+    let p = case.run();
     assert!(p.dampers.rejected_balance > 0, "{:?}", p.dampers);
     assert!(damper_moves(&p.dampers, Family::SlowBump, true).iter().all(|&d| d <= 0));
     assert!(damper_moves(&p.dampers, Family::SlowRebound, false).iter().all(|&d| d >= 0));
@@ -501,8 +524,9 @@ fn slow_damper_moves_that_add_turn_in_understeer_are_held_by_the_balance_band() 
 #[test]
 fn pointier_slider_moves_turn_in_toward_rotation() {
     let mut base = Case::new();
-    // Start inside the fast-neutral window so Pointier is tested purely on slider delta.
+    // Start inside the fast-neutral window with no limit push so Pointier is tested purely on slider delta.
     for c in &mut base.cells {
+        c.front_push_s = Seconds::ZERO;
         if let Some((centre, _)) = CarClass::Gt3.fast_neutral(c.cell) {
             c.ua = centre;
         }
@@ -519,6 +543,7 @@ fn pointier_slider_moves_turn_in_toward_rotation() {
 fn safer_slider_moves_exit_toward_understeer() {
     let mut base = Case::new();
     for c in &mut base.cells {
+        c.front_push_s = Seconds::ZERO;
         if let Some((centre, _)) = CarClass::Gt3.fast_neutral(c.cell) {
             c.ua = centre;
         }

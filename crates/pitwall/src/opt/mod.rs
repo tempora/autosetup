@@ -103,6 +103,7 @@ pub fn plan<M: MechanicalModel>(model: &M, input: &PlanInput<'_>) -> Proposal {
         model,
         space: &space,
         cells: input.cells,
+        summary: input.summary,
         target: &target,
         flags: &input.flags,
         toggles: input.toggles,

@@ -65,8 +65,8 @@ fn direction(kind: DimKind, up: bool) -> &'static str {
         (DimKind::DiffPreload | DimKind::DiffPower | DimKind::DiffCoast, false) => "less locking",
         (DimKind::ToeFront | DimKind::ToeRear, true) => "more toe-in",
         (DimKind::ToeFront | DimKind::ToeRear, false) => "more toe-out",
-        (DimKind::FrontWing, true) => "more",
-        (DimKind::FrontWing, false) => "less",
+        (DimKind::FrontWing | DimKind::RearWing, true) => "more",
+        (DimKind::FrontWing | DimKind::RearWing, false) => "less",
         (_, true) => "stiffer",
         (_, false) => "softer",
     }
@@ -225,8 +225,13 @@ pub fn explain_with(p: &Proposal, label: &Labeller) -> Why {
             why.effect.push(line);
         }
     }
+    if let Some(dv) = s.chosen.v_max_delta_kmh {
+        if dv.abs() >= 0.3 {
+            why.effect.push(format!("Top speed: {dv:+.1} km/h."));
+        }
+    }
     if s.chosen.pace.abs() > 1e-4 {
-        why.effect.push(format!("Overall: about {:.1} % less time spent cornering.", 100.0 * s.chosen.pace));
+        why.effect.push(format!("Overall: about {:.1} % faster (corners + straights).", 100.0 * s.chosen.pace));
     }
 
     let v = p.verification;

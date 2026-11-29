@@ -218,15 +218,16 @@ impl CellStats {
         if self.cell.phase == CornerPhase::Braking {
             return Degrees::ZERO;
         }
-        // Ignore brief (< 0.08 s) turn-in transients before treating as front push.
-        let push = (self.front_push_s.raw() - 0.08).max(0.0) * 1.2;
+        // Ignore brief (< 0.04 s) turn-in transients before treating as front push,
+        // and scale sustained push strongly enough to exceed the ±0.15° balance band.
+        let push = (self.front_push_s.raw() - 0.04).max(0.0) * 4.0;
         let tc_excess = if self.cell.phase == CornerPhase::Exit {
             (self.tc_s.raw() - 0.15).max(0.0) * 0.5
         } else {
             0.0
         };
         let loose = 2.5 * self.countersteer_s.raw() + 0.8 * self.yaw_overshoot_s.raw() + tc_excess;
-        Degrees::new((push - loose).clamp(-0.6, 0.6))
+        Degrees::new((push - loose).clamp(-1.0, 1.0))
     }
 }
 
