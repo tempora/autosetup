@@ -4,12 +4,12 @@
 
 # autosetup
 
-**Setup optimiser for Le Mans Ultimate.**<br>
-Drive a few laps and say how the car should feel. 
+**Setup optimiser and telemetry pitwall for Le Mans Ultimate.**<br>
+Drive a few laps, see where the car is actually limited, and write the next setup straight to the garage.
 
-![version](https://img.shields.io/badge/version-0.4.1-e08a3c?style=flat-square)
-![platform](https://img.shields.io/badge/platform-Windows-4a90d9?style=flat-square)
-![license](https://img.shields.io/badge/license-Apache%202.0-555?style=flat-square)
+![version](https://img.shields.io/badge/version-1.0.0-ec5034?style=flat-square)
+![platform](https://img.shields.io/badge/platform-Windows-5065ff?style=flat-square)
+![license](https://img.shields.io/badge/license-Apache%202.0-2e2e48?style=flat-square)
 
 <br>
 
@@ -26,18 +26,25 @@ Drive a few laps and say how the car should feel.
 
 ## Install
 
-1. Download the installer from [Releases](https://github.com/tempora/autosetup/releases/latest) and run it (Windows 10/11; LMU through Steam is found automatically).
-2. In LMU, turn telemetry recording on and drive. Stints show up when you're back in the garage.
+Download the Windows installer from [Releases](https://github.com/tempora/autosetup/releases/latest) and run it on Windows 10 or 11. Steam installs of Le Mans Ultimate are detected automatically (or point `AUTOSETUP_LMU_DIR` at a custom install folder). Enable native telemetry recording in LMU and drive a stint; finished outings are imported automatically as soon as you return to the garage, and future updates arrive signed in-app from GitHub Releases.
 
-## DAM plugin (optional)
+## How it works
 
-Adds tyre load and wheel slip from the rF2 DAM MoTeC plugin.
+`autosetup` embeds the Rust `pitwall` engine directly inside a lightweight Tauri desktop app, reading LMU's native `.duckdb` telemetry recordings into a local store (`%LOCALAPPDATA%\autosetup\pitwall.duckdb`) with no external plugins or Python runtime required.
 
-1. Put `DAMPlugin.dll` in `<LMU>\Plugins\`.
-2. With LMU closed, enable it in `<LMU>\UserData\player\CustomPluginVariables.JSON`:
-   ```json
-   "DAMPlugin.dll": { " Enabled": 1 }
-   ```
-3. Turn logging on in the plugin. `<LMU>\DAMPlugin_Output.txt` should say `Active on startup = true`.
+Each stint is analysed by corner phase (braking, turn-in, apex, exit) and speed band, diagnosing real limit saturation rather than chasing arbitrary kinematic targets: steering-versus-lateral-G plateaus flag front push, while countersteer, yaw overshoot, and exit traction-control cut flag rear instability. A phase-decomposed vehicle dynamics model pairs 4-wheel lateral load transfer with front and rear toe, spring-versus-ARB longitudinal squat and dive, brake bias, differential settings, front wing aero balance, and slow-damper pitch coupling, while a dedicated fast-damper and suspension pass handles kerb compliance and shaft-velocity histograms. Feel sliders let you shift front, rear, and high-speed balance as pure relative deltas, and every proposal writes directly into LMU's per-track `Settings` folder as a new `.svm` file without overwriting your existing setups.
 
-Logs in `<LMU>\LOG\` are matched to your stints automatically.
+## Build from source
+
+Building requires Rust (1.90+) and the Tauri CLI (`cargo install tauri-cli --version 2.12.1 --locked`). To build, install, and launch a side-by-side debug build (`autosetup debug`, which uses its own data folder and serves `web/` live from the checkout):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File desktop\install-debug.ps1
+```
+
+To build a signed release installer (and optionally publish it to GitHub Releases) or run the `pitwall` test suite:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File desktop\build.ps1
+cargo test -p pitwall --lib
+```
