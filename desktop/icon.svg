@@ -2,31 +2,18 @@
   <defs>
     <mask id="apex-cut">
       <rect width="1024" height="1024" fill="#ffffff" />
-      <circle cx="352" cy="324" r="122" fill="#000000" />
+      <circle cx="326" cy="296" r="144" fill="#000000" />
     </mask>
   </defs>
-  <!-- Warm cream diagonal-arch badge (300px TL/BR, 72px TR/BL) -->
+  <!-- Transparent-background carved warm-cream stadium loop sized generously for the taskbar -->
   <path
-    d="M 328 28
-       H 924
-       A 72 72 0 0 1 996 100
-       V 696
-       A 300 300 0 0 1 696 996
-       H 100
-       A 72 72 0 0 1 28 924
-       V 328
-       A 300 300 0 0 1 328 28 Z"
-    fill="#efe8da"
-  />
-  <!-- Deep midnight stadium circuit carved cleanly around the apex dot -->
-  <path
-    d="M 352 324 H 672 A 188 188 0 0 1 672 700 H 352 A 188 188 0 0 1 352 324 Z"
+    d="M 326 296 H 698 A 216 216 0 0 1 698 728 H 326 A 216 216 0 0 1 326 296 Z"
     fill="none"
-    stroke="#0f0f1a"
-    stroke-width="92"
+    stroke="#efe8da"
+    stroke-width="112"
     stroke-linejoin="round"
     mask="url(#apex-cut)"
   />
   <!-- Vermilion apex dot -->
-  <circle cx="352" cy="324" r="76" fill="#ec5034" />
+  <circle cx="326" cy="296" r="94" fill="#ec5034" />
 </svg>
