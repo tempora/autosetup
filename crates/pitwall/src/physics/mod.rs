@@ -25,6 +25,18 @@ use crate::setup::MechanicalSetup;
 use crate::units::{Degrees, Gs, MetersPerSec, Newtons, GRAVITY};
 
 const MAX_LONG_UTILISATION: f64 = 0.9;
+// Phase-orthogonal mechanical gains across each setting's normalised [0, 1] range.
+// Front toe-out sharpens entry; rear toe-in stabilizes exit/mid.
+const TOE_GAIN_DEG: f64 = 0.55;
+// Quadratic lateral-grip scrub penalty from excessive static toe away from zero.
+const TOE_SCRUB_G: f64 = 0.20;
+// Spring longitudinal pitch/squat effect per g of longitudinal acceleration:
+// softer rear springs squat on throttle (+ exit stability); softer front springs
+// dive under braking (- entry understeer).
+const SQUAT_GAIN_DEG: f64 = 0.45;
+// Slow damper transient pitch coupling across [0, 1] on Entry (nose dive) and
+// Exit (rear squat); zero in steady-state Mid.
+const DAMPER_PITCH_GAIN_DEG: f64 = 0.35;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct CornerState {
@@ -339,6 +351,54 @@ impl QssModel {
             CornerPhase::Exit => g * (0.6 * (setup.diff_power - 0.5) + 0.2 * (setup.diff_preload - 0.5)),
         }
     }
+
+    // Phase-orthogonal toe balance: front toe-in adds entry push (toe-out sharpens
+    // turn-in); rear toe-in stabilizes mid-corner and exit slides.
+    fn toe_understeer(setup: &MechanicalSetup, phase: CornerPhase) -> f64 {
+        let tf = setup.toe.front - 0.5;
+        let tr = setup.toe.rear - 0.5;
+        match phase {
+            CornerPhase::Braking => TOE_GAIN_DEG * (0.3 * tf + 0.3 * tr),
+            CornerPhase::Entry => TOE_GAIN_DEG * (0.9 * tf + 0.15 * tr),
+            CornerPhase::Mid => TOE_GAIN_DEG * (0.25 * tf + 0.45 * tr),
+            CornerPhase::Exit => TOE_GAIN_DEG * (0.10 * tf + 0.95 * tr),
+        }
+    }
+
+    // Longitudinal spring squat/dive orthogonal to ARBs: under drive (a_lon > 0),
+    // softer rear springs squat onto the rear tyres (+ exit stability); under
+    // braking (a_lon < 0), softer front springs dive onto the nose (- entry push).
+    fn pitch_squat_understeer(setup: &MechanicalSetup, state: CornerState) -> f64 {
+        let sf = setup.spring.front - 0.5;
+        let sr = setup.spring.rear - 0.5;
+        let a = state.a_lon.raw();
+        match state.phase {
+            CornerPhase::Exit => {
+                let drive = a.max(0.15);
+                SQUAT_GAIN_DEG * drive * (-sr + 0.25 * sf)
+            }
+            CornerPhase::Entry => {
+                let brk = (-a).max(0.15);
+                SQUAT_GAIN_DEG * brk * (sf - 0.25 * sr)
+            }
+            CornerPhase::Braking | CornerPhase::Mid => 0.0,
+        }
+    }
+
+    // Slow-damper transient weight-transfer coupling: softer front bump / rear
+    // rebound lets the nose load faster on turn-in (- entry push); softer rear
+    // bump / front rebound lets the rear squat faster on throttle (+ exit stability).
+    fn damper_pitch_understeer(setup: &MechanicalSetup, phase: CornerPhase) -> f64 {
+        let sbf = setup.slow_bump.front - 0.5;
+        let sbr = setup.slow_bump.rear - 0.5;
+        let srf = setup.slow_rebound.front - 0.5;
+        let srr = setup.slow_rebound.rear - 0.5;
+        match phase {
+            CornerPhase::Entry => DAMPER_PITCH_GAIN_DEG * (0.6 * sbf + 0.4 * srr),
+            CornerPhase::Exit => DAMPER_PITCH_GAIN_DEG * (-0.6 * sbr - 0.4 * srf),
+            CornerPhase::Braking | CornerPhase::Mid => 0.0,
+        }
+    }
 }
 
 impl MechanicalModel for QssModel {
@@ -351,7 +411,12 @@ impl MechanicalModel for QssModel {
         let downforce = p.aero_cl_a * wing_factor * v * v;
         let aero_front = if self.terms.aero_balance {
             let rake = setup.ride_height.rear - setup.ride_height.front;
-            (p.aero_front_base + p.aero_rake_gain * rake + p.aero_wing_balance_gain * (setup.wing - 0.5))
+            // Rear wing shifts aero rearward (aero_wing_balance_gain < 0);
+            // front wing shifts aero forward with the opposite sign.
+            (p.aero_front_base
+                + p.aero_rake_gain * rake
+                + p.aero_wing_balance_gain * (setup.wing - 0.5)
+                - p.aero_wing_balance_gain * (setup.front_wing - 0.5))
                 .clamp(0.25, 0.70)
         } else {
             p.aero_front_base
@@ -396,11 +461,18 @@ impl MechanicalModel for QssModel {
         let traction_g = self.traction(fz_front, fz_rear, lltd_front, state.a_lat.raw());
 
         let imbalance = (cap_r - cap_f) / (cap_r + cap_f).max(1e-6);
-        let understeer =
-            Degrees::new(p.understeer_gain_deg * imbalance + self.diff_understeer(setup, state.phase));
+        let understeer = Degrees::new(
+            p.understeer_gain_deg * imbalance
+                + self.diff_understeer(setup, state.phase)
+                + Self::toe_understeer(setup, state.phase)
+                + Self::pitch_squat_understeer(setup, state)
+                + Self::damper_pitch_understeer(setup, state.phase),
+        );
 
+        let toe_scrub = TOE_SCRUB_G
+            * ((setup.toe.front - 0.5).powi(2) + (setup.toe.rear - 0.5).powi(2));
         CornerPrediction {
-            max_lat_g: Gs::new(ay_g),
+            max_lat_g: Gs::new((ay_g - toe_scrub).max(0.0)),
             traction_g: Gs::new(traction_g),
             understeer,
             lltd_front,

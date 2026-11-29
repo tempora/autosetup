@@ -152,7 +152,9 @@ fn platform(setup: &CarSetup, labels: &Labels) -> Option<Platform> {
         (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64)
     };
     let (f, r) = (axle(["WM_RIDEHEIGHT-W_FL", "WM_RIDEHEIGHT-W_FR"])?, axle(["WM_RIDEHEIGHT-W_RL", "WM_RIDEHEIGHT-W_RR"])?);
-    let wing = setup.params.get("VM_REAR_WING").filter(|p| p.adjustable()).map(|p| labels.text("VM_REAR_WING", p.value).0);
+    let wing = ["VM_REAR_WING", "VM_FRONT_WING"]
+        .into_iter()
+        .find_map(|k| setup.params.get(k).filter(|p| p.adjustable()).map(|p| labels.text(k, p.value).0));
     Some(Platform { rh_front: f, rh_rear: r, rake: r - f, wing })
 }
 

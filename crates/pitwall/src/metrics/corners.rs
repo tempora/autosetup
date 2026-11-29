@@ -28,6 +28,9 @@ const MERGE_GAP_M: f64 = 30.0;
 const MIN_CORNER_M: f64 = 30.0;
 const MAX_ENTRY_M: f64 = 250.0;
 const BRAKE_ON: f64 = 0.05;
+// Throttle level at which exit weighting reaches full strength, so coasting
+// past the geometric midpoint does not bleed mid-corner steering into Exit.
+const EXIT_THROTTLE_FULL: f64 = 0.30;
 const MIN_LAP_SAMPLES: usize = 50;
 const MIN_PASS_SAMPLES: usize = 10;
 
@@ -258,9 +261,14 @@ fn build_pass(sig: &Signals, corner: usize, idx: std::ops::Range<usize>, band_sp
         if cornering[k] {
             let progress = if total > 0.0 { turned[k] / total } else { 0.0 };
             let [en, mi, ex] = phase_weights(progress);
+            let thr_gate = if sig.throttle[i].is_finite() {
+                (sig.throttle[i] / EXIT_THROTTLE_FULL).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
             weights[CornerPhase::Entry.index()][k] = en;
             weights[CornerPhase::Mid.index()][k] = mi;
-            weights[CornerPhase::Exit.index()][k] = ex;
+            weights[CornerPhase::Exit.index()][k] = ex * thr_gate;
         } else if sig.brake[i] > BRAKE_ON && sp[k] > MIN_SPEED && k < first_cornering {
             weights[CornerPhase::Braking.index()][k] = 1.0;
         }

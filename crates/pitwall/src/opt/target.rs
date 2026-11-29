@@ -118,11 +118,11 @@ pub struct BalanceTarget {
 }
 
 impl BalanceTarget {
-    /* Anchors the target balance on a locked fingerprint if present, else the
-       class's fast-neutral window, then shifts every covered cell by the feel
-       sliders.  Keeping sliders as an offset on top of the anchor guarantees
-       monotonicity (pulling Pointier never asks for less rotation than zero
-       sliders) and eliminates the old stint-anchoring handcuff.  */
+    /* Anchors the target balance on a locked fingerprint if present, else on the
+       stint's measured ua corrected by its limit-saturation bias (front push ->
+       ask for rotation; rear countersteer/overshoot/TC -> ask for stability),
+       then shifts every covered cell by the feel sliders as a pure relative
+       delta.  */
     pub fn new(class: CarClass, stint: &[CellStats], fingerprint: Option<&[CellStats]>, sliders: Sliders) -> Self {
         let sliders = sliders.clamped(class);
         let resolution = |cell: BalanceCell| -> f64 {
@@ -138,23 +138,30 @@ impl BalanceTarget {
             acc.with(axis, Degrees::new(if resolves { v } else { 0.0 }))
         });
         let anchor = if fingerprint.is_some() { Anchor::Fingerprint } else { Anchor::FastNeutral };
-        let cells = anchor_cells
-            .iter()
-            .map(|c| {
-                let shift: f64 = FeelAxis::ALL.iter().map(|&a| a.weight(c.cell) * effective.get(a).raw()).sum();
+        let cells = BalanceCell::all()
+            .filter_map(|cell| {
+                let fp = fingerprint.and_then(|fs| fs.iter().find(|c| c.cell == cell));
+                let st = stint.iter().find(|c| c.cell == cell);
+                let limit_target = |c: &CellStats| (c.ua - c.limit_bias(), class.feel_tolerance());
                 let (base_centre, base_tol) = match anchor {
-                    Anchor::Fingerprint => (c.ua, class.feel_tolerance()),
-                    Anchor::FastNeutral => class.fast_neutral(c.cell).unwrap_or((c.ua, class.feel_tolerance())),
+                    Anchor::Fingerprint => fp
+                        .map(|c| (c.ua, class.feel_tolerance()))
+                        .or_else(|| st.map(limit_target))
+                        .or_else(|| class.fast_neutral(cell))?,
+                    Anchor::FastNeutral => st
+                        .map(limit_target)
+                        .or_else(|| class.fast_neutral(cell))?,
                 };
+                let shift: f64 = FeelAxis::ALL.iter().map(|&a| a.weight(cell) * effective.get(a).raw()).sum();
                 let mut tol = base_tol.raw();
                 if shift.abs() > 1e-9 {
                     tol = tol.min(0.5 * shift.abs());
                 }
-                CellTarget {
-                    cell: c.cell,
+                Some(CellTarget {
+                    cell,
                     centre: base_centre + Degrees::new(shift),
-                    tolerance: Degrees::new(tol.max(resolution(c.cell))),
-                }
+                    tolerance: Degrees::new(tol.max(resolution(cell))),
+                })
             })
             .collect();
         Self { anchor, sliders: effective, cells }

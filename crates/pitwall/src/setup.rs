@@ -126,16 +126,44 @@ impl CarSetup {
                     .unwrap_or(0.5),
             ),
             wing: self
-                .fraction("VM_REAR_WING")
-                .or_else(|| self.fraction("VM_FRONT_WING"))
-                .unwrap_or(0.5),
+                .params
+                .get("VM_REAR_WING")
+                .filter(|p| p.adjustable())
+                .map_or(0.5, SetupParam::fraction),
+            front_wing: self
+                .params
+                .get("VM_FRONT_WING")
+                .filter(|p| p.adjustable())
+                .map_or(0.5, SetupParam::fraction),
             diff_preload: self.fraction("VM_DIFF_PRELOAD").unwrap_or(0.5),
             diff_power: self.fraction("VM_DIFF_POWER").unwrap_or(0.5),
             diff_coast: self.fraction("VM_DIFF_COAST").unwrap_or(0.5),
             // LMU's index runs rearward (a higher index is less front bias).
             brake_bias: self.fraction("VM_BRAKE_BALANCE").map_or(0.5, |f| 1.0 - f),
+            // Higher index = more toe-in (+) on both axles.
+            toe: Axle::new(
+                self.fraction("VM_FRONT_TOEIN").unwrap_or(0.5),
+                self.fraction("VM_REAR_TOEIN").unwrap_or(0.5),
+            ),
+            // Higher index = stiffer slow damping on both axles.
+            slow_bump: Axle::new(
+                self.pair_fraction("WM_SLOWBUMP-W_FL", "WM_SLOWBUMP-W_FR").unwrap_or(0.5),
+                self.pair_fraction("WM_SLOWBUMP-W_RL", "WM_SLOWBUMP-W_RR").unwrap_or(0.5),
+            ),
+            slow_rebound: Axle::new(
+                self.pair_fraction("WM_SLOWREBOUND-W_FL", "WM_SLOWREBOUND-W_FR").unwrap_or(0.5),
+                self.pair_fraction("WM_SLOWREBOUND-W_RL", "WM_SLOWREBOUND-W_RR").unwrap_or(0.5),
+            ),
         }
     }
+}
+
+fn default_half() -> f64 {
+    0.5
+}
+
+fn default_axle_half() -> Axle<f64> {
+    Axle::new(0.5, 0.5)
 }
 
 // All fields normalized to [0.0, 1.0] across each parameter's selectable range.
@@ -145,16 +173,26 @@ pub struct MechanicalSetup {
     pub arb: Axle<f64>,
     pub ride_height: Axle<f64>,
     pub wing: f64,
+    #[serde(default = "default_half")]
+    pub front_wing: f64,
     pub diff_preload: f64,
     pub diff_power: f64,
     pub diff_coast: f64,
     // Front brake share across the setting's range: 1.0 = most front bias.
     pub brake_bias: f64,
+    // 0.0 = max toe-out, 1.0 = max toe-in.
+    #[serde(default = "default_axle_half")]
+    pub toe: Axle<f64>,
+    // 0.0 = softest, 1.0 = stiffest.
+    #[serde(default = "default_axle_half")]
+    pub slow_bump: Axle<f64>,
+    #[serde(default = "default_axle_half")]
+    pub slow_rebound: Axle<f64>,
 }
 
 impl MechanicalSetup {
     #[inline]
-    pub fn to_array(&self) -> [f64; 11] {
+    pub fn to_array(&self) -> [f64; 18] {
         [
             self.spring.front,
             self.spring.rear,
@@ -163,10 +201,17 @@ impl MechanicalSetup {
             self.ride_height.front,
             self.ride_height.rear,
             self.wing,
+            self.front_wing,
             self.diff_preload,
             self.diff_power,
             self.diff_coast,
             self.brake_bias,
+            self.toe.front,
+            self.toe.rear,
+            self.slow_bump.front,
+            self.slow_bump.rear,
+            self.slow_rebound.front,
+            self.slow_rebound.rear,
         ]
     }
 
@@ -187,10 +232,14 @@ impl Default for MechanicalSetup {
             arb: Axle::new(0.5, 0.5),
             ride_height: Axle::new(0.5, 0.5),
             wing: 0.5,
+            front_wing: 0.5,
             diff_preload: 0.5,
             diff_power: 0.5,
             diff_coast: 0.5,
             brake_bias: 0.5,
+            toe: Axle::new(0.5, 0.5),
+            slow_bump: Axle::new(0.5, 0.5),
+            slow_rebound: Axle::new(0.5, 0.5),
         }
     }
 }

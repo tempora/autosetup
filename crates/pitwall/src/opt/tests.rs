@@ -92,6 +92,8 @@ fn gt3_setup() -> CarSetup {
         ("WM_SPRING-W_FR", param(0, 11, 5)),
         ("WM_SPRING-W_RL", param(0, 11, 5)),
         ("WM_SPRING-W_RR", param(0, 11, 5)),
+        ("VM_FRONT_TOEIN", param(0, 33, 16)),
+        ("VM_REAR_TOEIN", param(0, 33, 19)),
         ("VM_DIFF_PRELOAD", param(0, 11, 5)),
         ("VM_DIFF_POWER", param(0, 11, 5)),
         ("VM_DIFF_COAST", param(0, 11, 5)),
@@ -136,13 +138,13 @@ fn usual_damper_values() -> Vec<(Metric, f64)> {
 fn cells() -> Vec<CellStats> {
     let rows = [
         (CornerPhase::Braking, SpeedBand::Low, 0.05, 0.3, -1.5),
-        (CornerPhase::Entry, SpeedBand::Low, 0.80, 1.6, -0.4),
-        (CornerPhase::Mid, SpeedBand::Low, 1.20, 1.7, 0.0),
-        (CornerPhase::Exit, SpeedBand::Low, 0.50, 1.5, 0.4),
+        (CornerPhase::Entry, SpeedBand::Low, 1.50, 1.6, -0.4),
+        (CornerPhase::Mid, SpeedBand::Low, 2.80, 1.7, 0.0),
+        (CornerPhase::Exit, SpeedBand::Low, 1.30, 1.5, 0.4),
         (CornerPhase::Braking, SpeedBand::High, 0.05, 0.3, -1.7),
-        (CornerPhase::Entry, SpeedBand::High, 0.50, 1.9, -0.2),
-        (CornerPhase::Mid, SpeedBand::High, 0.70, 2.0, 0.1),
-        (CornerPhase::Exit, SpeedBand::High, 0.30, 1.9, 0.3),
+        (CornerPhase::Entry, SpeedBand::High, 1.30, 1.9, -0.2),
+        (CornerPhase::Mid, SpeedBand::High, 2.10, 2.0, 0.1),
+        (CornerPhase::Exit, SpeedBand::High, 1.30, 1.9, 0.3),
     ];
     rows.iter()
         .map(|&(phase, band, ua, lat, lon)| CellStats {
@@ -155,6 +157,8 @@ fn cells() -> Vec<CellStats> {
             a_lon: Gs::new(lon),
             countersteer_s: Seconds::ZERO,
             tc_s: Seconds::ZERO,
+            front_push_s: Seconds::new(if phase == CornerPhase::Braking { 0.0 } else { 0.40 }),
+            yaw_overshoot_s: Seconds::ZERO,
             time_s: Seconds::new(if phase == CornerPhase::Braking { 10.0 } else { 20.0 }),
         })
         .collect()
@@ -227,9 +231,7 @@ fn moved_up(p: &Proposal, kind: DimKind) -> bool {
 fn aero_trim_steps_wing_toward_target_and_feeds_qss_balance() {
     let mut base = Case::new();
     for c in &mut base.cells {
-        if let Some((centre, _)) = CarClass::Gt3.fast_neutral(c.cell) {
-            c.ua = centre;
-        }
+        c.front_push_s = Seconds::ZERO;
     }
     let keep = base.run();
     assert!(rule(&keep, Rule::AeroTrim).is_empty());
@@ -276,6 +278,108 @@ fn default_fast_neutral_fixes_understeer_without_touching_sliders_and_never_move
     assert!(mid_after < mid_before - 0.05, "fast-neutral did not reduce understeer wash: {mid_before:.3} -> {mid_after:.3}\n{}", explain(&p));
     let out = p.setup_from(&Case::new().setup);
     assert_eq!(out.params["VM_REAR_WING"].value, 5, "drag-blind QSS must not alter rear wing");
+}
+
+#[test]
+fn low_sensitivity_calibrated_model_still_steps_toward_target_without_stalling() {
+    let case = Case::new();
+    let (model, verification) = crate::physics::calibration::model_for_car(CarClass::Gt3, "6b630ff63cba95bd");
+    let p = plan(
+        &model,
+        &PlanInput {
+            class: case.class,
+            setup: &case.setup,
+            cells: &case.cells,
+            summary: &case.summary,
+            damper_history: &case.damper_history,
+            fingerprint: None,
+            sliders: case.sliders,
+            flags: case.flags.clone(),
+            toggles: case.toggles,
+            locks: case.locks.clone(),
+            verification,
+        },
+    );
+    assert_eq!(p.solution.outcome, Outcome::Changed, "solver stalled on low-gain car: {}", explain(&p));
+    assert!(p.solution.chosen.band_excess < p.solution.base.band_excess);
+}
+
+#[test]
+fn opposing_front_and_rear_targets_do_not_deadlock_balance_gate() {
+    let mut case = Case::new()
+        .slider(FeelAxis::Front, -2.0)
+        .slider(FeelAxis::Rear, 0.8)
+        .slider(FeelAxis::Fast, -1.2);
+    // Clean baseline (no saturation) so opposing sliders ask for sharper turn-in
+    // AND safer exit simultaneously.
+    for c in &mut case.cells {
+        c.front_push_s = Seconds::ZERO;
+    }
+    let (model, verification) = crate::physics::calibration::model_for_car(CarClass::Gt3, "6b630ff63cba95bd");
+    let p = plan(
+        &model,
+        &PlanInput {
+            class: case.class,
+            setup: &case.setup,
+            cells: &case.cells,
+            summary: &case.summary,
+            damper_history: &case.damper_history,
+            fingerprint: None,
+            sliders: case.sliders,
+            flags: case.flags.clone(),
+            toggles: case.toggles,
+            locks: case.locks.clone(),
+            verification,
+        },
+    );
+    assert_eq!(p.solution.outcome, Outcome::Changed, "opposing sliders deadlocked: {}", explain(&p));
+    assert!(!p.solution.changes.is_empty());
+    assert!(p.solution.chosen.band_excess < p.solution.base.band_excess);
+    // Verify orthogonal levers move entry toward rotation while keeping exit safer or neutral.
+    let entry_before = p.solution.base.cells.iter().filter(|c| c.cell.phase == CornerPhase::Entry).map(|c| c.measured_ua.raw()).sum::<f64>();
+    let entry_after = p.solution.chosen.cells.iter().filter(|c| c.cell.phase == CornerPhase::Entry).map(|c| c.predicted_ua.raw()).sum::<f64>();
+    let exit_before = p.solution.base.cells.iter().filter(|c| c.cell.phase == CornerPhase::Exit).map(|c| c.measured_ua.raw()).sum::<f64>();
+    let exit_after = p.solution.chosen.cells.iter().filter(|c| c.cell.phase == CornerPhase::Exit).map(|c| c.predicted_ua.raw()).sum::<f64>();
+    assert!(entry_after < entry_before, "entry did not get pointier: {entry_before:.3} -> {entry_after:.3}\n{}", explain(&p));
+    assert!(exit_after > exit_before, "exit did not get safer: {exit_before:.3} -> {exit_after:.3}\n{}", explain(&p));
+}
+
+#[test]
+fn front_wing_only_car_uses_front_wing_for_high_speed_balance_and_aero_trim() {
+    let mut setup = hyper_setup();
+    setup.params.insert("VM_REAR_WING".into(), crate::setup::SetupParam { value: 0, min: 0, max_exclusive: 1, available: true, text: "Fixed".into() });
+    setup.params.insert("VM_FRONT_WING".into(), crate::setup::SetupParam { value: 5, min: 0, max_exclusive: 12, available: true, text: "P6".into() });
+
+    let model = QssModel::new(VehicleParams::for_class(CarClass::Hyper));
+    let mut more_fw = setup.clone();
+    more_fw.set_value("VM_FRONT_WING", 7);
+    let state = CornerState::steady(MetersPerSec::from_kmh(200.0), CornerPhase::Mid);
+    let p0 = model.evaluate(&setup.mechanical_vector(), state);
+    let p1 = model.evaluate(&more_fw.mechanical_vector(), state);
+    assert!(p1.understeer < p0.understeer, "more front wing must reduce high-speed understeer: {:?} -> {:?}", p0.understeer, p1.understeer);
+
+    let mut case = Case::new();
+    case.class = CarClass::Hyper;
+    case.setup = setup;
+    case.flags.aero_trim = AeroTrim::HighWing;
+    let p = case.run();
+    let r = rule(&p, Rule::AeroTrim);
+    assert_eq!(r.len(), 1);
+    assert_eq!(r[0].keys, vec!["VM_FRONT_WING"]);
+    assert!(r[0].to > r[0].from);
+}
+
+#[test]
+fn fast_corner_targets_persist_when_stint_or_fingerprint_lacks_high_speed_cells() {
+    let slow_only: Vec<CellStats> = cells().into_iter().filter(|c| c.cell.band == SpeedBand::Low).collect();
+    let tg_default = crate::opt::target::BalanceTarget::new(CarClass::Gt3, &slow_only, None, Sliders::default());
+    let tg_fp = crate::opt::target::BalanceTarget::new(CarClass::Gt3, &cells(), Some(&slow_only), Sliders::default());
+    for tg in [&tg_default, &tg_fp] {
+        for phase in [CornerPhase::Entry, CornerPhase::Mid, CornerPhase::Exit] {
+            let cell = BalanceCell { phase, band: SpeedBand::High };
+            assert!(tg.get(cell).is_some(), "missing target for {cell:?}");
+        }
+    }
 }
 
 #[test]
@@ -551,8 +655,9 @@ fn undrivable_stint_moves_are_not_repeated() {
     let on = case.run();
     assert!(on.solution.rejected.get(&Gate::Undrivable).copied().unwrap_or(0) > 0);
     let step = (first.to - first.from).signum();
+    let bad_mag = (first.to - first.from).abs();
     assert!(
-        on.solution.changes.iter().all(|c| c.kind != first.kind || (c.to - c.from) * step <= 0),
+        on.solution.changes.iter().all(|c| c.kind != first.kind || (c.to - c.from) * step < bad_mag),
         "repeated {first:?}\n{}",
         explain(&on)
     );

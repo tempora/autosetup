@@ -256,8 +256,14 @@ fn aero_trim(b: &mut Builder, trim: AeroTrim) {
     if trim == AeroTrim::Keep {
         return;
     }
-    const KEY: &str = "VM_REAR_WING";
-    let Some(p) = b.setup.params.get(KEY).filter(|_| b.usable(KEY)) else { return };
+    let (key, wing_name) = if b.usable("VM_REAR_WING") {
+        ("VM_REAR_WING", "rear wing")
+    } else if b.usable("VM_FRONT_WING") {
+        ("VM_FRONT_WING", "front wing")
+    } else {
+        return;
+    };
+    let Some(p) = b.setup.params.get(key) else { return };
     let hi = p.max_exclusive - 1;
     let (target, label) = match trim {
         AeroTrim::Keep => return,
@@ -269,9 +275,9 @@ fn aero_trim(b: &mut Builder, trim: AeroTrim) {
     if delta != 0 {
         b.add(
             Rule::AeroTrim,
-            &[KEY],
+            &[key],
             delta,
-            format!("You chose {label} → step rear wing toward {target}"),
+            format!("You chose {label} → step {wing_name} toward {target}"),
         );
     }
 }

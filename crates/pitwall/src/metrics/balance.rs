@@ -28,6 +28,17 @@ const CORR_S: f64 = 0.2;
 const TAU2_MIN: f64 = 0.1 * 0.1;
 const COUNTER_MIN_SW_DEG: f64 = 5.0;
 const COUNTER_MIN_YAW: f64 = 0.1;
+// Front-saturation plateau: turning above 0.7 g while adding > 2 deg/s of road-wheel
+// lock with lateral acceleration flat or falling (<= 0.15 g/s).
+const PUSH_MIN_LAT_G: f64 = 0.7;
+const PUSH_MIN_DSTEER_DEG_S: f64 = 2.0;
+const PUSH_MAX_DLAT_G_S: f64 = 0.15;
+// Rear yaw overshoot: turning above 0.6 g with yaw rate outrunning steering (ua < -0.3 deg).
+const OVERSHOOT_MIN_LAT_G: f64 = 0.6;
+const OVERSHOOT_MAX_UA_DEG: f64 = -0.3;
+// Weighted share of a phase spent on SurfaceTypes == 5 before the whole pass is
+// flagged as on-kerb; brief apex grazes do not bias the phase median.
+const KERB_PASS_SHARE: f64 = 0.08;
 
 #[derive(Debug, Clone)]
 pub struct SampleBalance {
@@ -36,30 +47,51 @@ pub struct SampleBalance {
     // Neutral-car yaw rate, rad/s.
     pub r_ref: Vec<f64>,
     pub countersteer: Vec<bool>,
+    // Front tyre saturation: steering increasing into the turn while |a_lat| plateaus.
+    pub front_push: Vec<bool>,
+    // Rear slip exceeding front slip (ua < OVERSHOOT_MAX_UA_DEG while cornering).
+    pub yaw_overshoot: Vec<bool>,
 }
 
 impl SampleBalance {
     pub fn compute(sig: &Signals, geom: &SteeringGeometry) -> Self {
         let l = geom.wheelbase.raw();
-        let (ua, r_ref, countersteer) = (0..sig.len())
-            .map(|i| {
-                let delta = geom.road_wheel_rad(sig.steer[i]);
-                let r = sig.yaw_rate[i];
-                let v = sig.speed[i].max(1.0);
-                let s = if r.abs() > MIN_REF_YAW / 2.0 { sign(r) } else { sign(delta) };
-                let sw_deg = sig.steer[i] * geom.half_lock.raw();
-                let counter = sign(sig.steer[i]) != sign(r)
-                    && sw_deg.abs() > COUNTER_MIN_SW_DEG
-                    && r.abs() > COUNTER_MIN_YAW;
-                ((s * (delta - l * r / v)).to_degrees(), v * delta / l, counter)
-            })
-            .fold((Vec::new(), Vec::new(), Vec::new()), |(mut a, mut b, mut c), (x, y, z)| {
-                a.push(x);
-                b.push(y);
-                c.push(z);
-                (a, b, c)
-            });
-        Self { ua, r_ref, countersteer }
+        let n = sig.len();
+        let mut ua = Vec::with_capacity(n);
+        let mut r_ref = Vec::with_capacity(n);
+        let mut countersteer = Vec::with_capacity(n);
+        let mut delta_deg = Vec::with_capacity(n);
+        let mut turn_sign = Vec::with_capacity(n);
+        for i in 0..n {
+            let delta = geom.road_wheel_rad(sig.steer[i]);
+            let r = sig.yaw_rate[i];
+            let v = sig.speed[i].max(1.0);
+            let s = if r.abs() > MIN_REF_YAW / 2.0 { sign(r) } else { sign(delta) };
+            let sw_deg = sig.steer[i] * geom.half_lock.raw();
+            let counter = sign(sig.steer[i]) != sign(r)
+                && sw_deg.abs() > COUNTER_MIN_SW_DEG
+                && r.abs() > COUNTER_MIN_YAW;
+            ua.push((s * (delta - l * r / v)).to_degrees());
+            r_ref.push(v * delta / l);
+            countersteer.push(counter);
+            delta_deg.push(delta.to_degrees());
+            turn_sign.push(s);
+        }
+        // Central-difference over ~0.1 s (5 samples at 50 Hz) to suppress sample jitter.
+        let step = 5usize;
+        let span_s = step as f64 * DT;
+        let mut front_push = vec![false; n];
+        let mut yaw_overshoot = vec![false; n];
+        for i in 0..n {
+            let alat = sig.a_lat[i].abs();
+            yaw_overshoot[i] = alat > OVERSHOOT_MIN_LAT_G && ua[i] < OVERSHOOT_MAX_UA_DEG;
+            if i >= step && !countersteer[i] && alat > PUSH_MIN_LAT_G && ua[i] > 0.2 {
+                let d_steer = turn_sign[i] * (delta_deg[i] - delta_deg[i - step]) / span_s;
+                let d_lat = (alat - sig.a_lat[i - step].abs()) / span_s;
+                front_push[i] = d_steer > PUSH_MIN_DSTEER_DEG_S && d_lat <= PUSH_MAX_DLAT_G_S;
+            }
+        }
+        Self { ua, r_ref, countersteer, front_push, yaw_overshoot }
     }
 
     // r_ref − r (rad/s) per sample.
@@ -85,6 +117,10 @@ pub struct PhaseObs {
     pub ua_var: f64,
     pub countersteer_s: Seconds,
     pub tc_s: Seconds,
+    #[serde(default)]
+    pub front_push_s: Seconds,
+    #[serde(default)]
+    pub yaw_overshoot_s: Seconds,
     pub kerb: bool,
 }
 
@@ -138,7 +174,16 @@ pub fn observe(
                 ua_var: median_var(&ua, &w),
                 countersteer_s: weighted_secs(&|i| per.countersteer[i]),
                 tc_s: weighted_secs(&|i| sig.tc[i]),
-                kerb: sel.iter().any(|&i| kerb_grid.get(i).copied().unwrap_or(false)),
+                front_push_s: weighted_secs(&|i| per.front_push[i]),
+                yaw_overshoot_s: weighted_secs(&|i| per.yaw_overshoot[i]),
+                kerb: sel
+                    .iter()
+                    .zip(&w)
+                    .filter(|&(&i, _)| kerb_grid.get(i).copied().unwrap_or(false))
+                    .map(|(_, wt)| wt)
+                    .sum::<f64>()
+                    / total
+                    >= KERB_PASS_SHARE,
             })
         })
         .collect()
@@ -157,8 +202,32 @@ pub struct CellStats {
     // Per-pass means.
     pub countersteer_s: Seconds,
     pub tc_s: Seconds,
+    #[serde(default)]
+    pub front_push_s: Seconds,
+    #[serde(default)]
+    pub yaw_overshoot_s: Seconds,
     // Total time the stint spent in this cell (phase weight × sample period).
     pub time_s: Seconds,
+}
+
+impl CellStats {
+    /* Limit-saturation balance diagnosis in equivalent understeer degrees
+       (+ front-saturated push, - rear-unstable oversteer, 0 neither limited).
+       Independent of wheelbase and static kinematic ua offsets.  */
+    pub fn limit_bias(&self) -> Degrees {
+        if self.cell.phase == CornerPhase::Braking {
+            return Degrees::ZERO;
+        }
+        // Ignore brief (< 0.08 s) turn-in transients before treating as front push.
+        let push = (self.front_push_s.raw() - 0.08).max(0.0) * 1.2;
+        let tc_excess = if self.cell.phase == CornerPhase::Exit {
+            (self.tc_s.raw() - 0.15).max(0.0) * 0.5
+        } else {
+            0.0
+        };
+        let loose = 2.5 * self.countersteer_s.raw() + 0.8 * self.yaw_overshoot_s.raw() + tc_excess;
+        Degrees::new((push - loose).clamp(-0.6, 0.6))
+    }
 }
 
 // Random-effects pooled mean and standard error of (value, variance) pairs.
@@ -199,6 +268,8 @@ pub fn aggregate<'a>(obs: impl IntoIterator<Item = &'a PhaseObs> + Clone) -> Vec
                 a_lon: Gs::new(weighted_mean(&col(&|o| o.a_lon.raw()), &col(&|o| o.weight))?),
                 countersteer_s: Seconds::new(mean(&col(&|o| o.countersteer_s.raw()))?),
                 tc_s: Seconds::new(mean(&col(&|o| o.tc_s.raw()))?),
+                front_push_s: Seconds::new(mean(&col(&|o| o.front_push_s.raw()))?),
+                yaw_overshoot_s: Seconds::new(mean(&col(&|o| o.yaw_overshoot_s.raw()))?),
                 time_s: Seconds::new(col(&|o| o.weight).iter().sum::<f64>() * DT),
             })
         })

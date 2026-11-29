@@ -35,10 +35,20 @@ use crate::validation::MIN_CELL_PASSES;
 
 // Share of cornering time a click must save to be worth moving.
 const CHANGE_COST: f64 = 0.0003;
-const EXCESS_EPS: f64 = 0.05;
+// Extra sparsity cost per distinct setting touched so the solver picks the
+// highest-leverage phase-matched levers instead of scattering clicks across
+// every overlapping knob.
+const DIM_COST: f64 = 0.003;
+// Cornering-time equivalent of one tolerance of weighted band excess.
+// Keeps balance dominant over pace outside the band while preserving a strict
+// total order across candidates.
+const EXCESS_WEIGHT: f64 = 0.25;
 const MAX_STEPS: usize = 20;
 pub const HINT_MIN: f64 = 0.003;
 pub const COUNTERSTEER_S_PER_PASS: f64 = 0.05;
+// Minimum extra rotation (deg) on a sliding cell before Gate::Countersteer
+// blocks a candidate, so tiny cross-talk does not veto entry-focused moves.
+const COUNTERSTEER_MARGIN_DEG: f64 = 0.015;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Gate {
@@ -188,23 +198,21 @@ impl<M: MechanicalModel> Solver<'_, M> {
         let band_excess: f64 = cells.iter().filter_map(|p| Some(p.weight * p.target?.excess(p.predicted_ua))).sum();
         let base_idx = self.space.base();
         let clicks: i32 = cand.iter().zip(&base_idx).map(|(a, b)| (a - b).abs()).sum();
+        let dims_moved = cand.iter().zip(&base_idx).filter(|(a, b)| a != b).count() as f64;
         let cornering: f64 = cells.iter().filter(|p| p.cell.phase != CornerPhase::Braking).map(|p| p.weight).sum();
         let pace = cells
             .iter()
             .filter(|p| p.cell.phase != CornerPhase::Braking && p.measured_lat.raw() > 0.0)
             .map(|p| p.weight / cornering.max(1e-9) * 0.5 * ((p.predicted_lat - p.measured_lat) / p.measured_lat))
             .sum::<f64>()
-            - CHANGE_COST * f64::from(clicks);
+            - CHANGE_COST * f64::from(clicks)
+            - DIM_COST * dims_moved;
 
         let mut failed = Vec::new();
-        let cell_worse = |p: &CellPrediction, b: &CellPrediction| match p.target {
-            Some(t) => {
-                let e = t.excess(p.predicted_ua);
-                e > 0.0 && e > t.excess(b.predicted_ua) + 1e-9
-            }
-            None => false,
-        };
-        if base.is_some_and(|b| cells.iter().zip(b).any(|(p, b)| cell_worse(p, b))) {
+        let base_excess = base.map(|b| {
+            b.iter().filter_map(|p| Some(p.weight * p.target?.excess(p.predicted_ua))).sum::<f64>()
+        });
+        if base_excess.is_some_and(|be| band_excess > be + 1e-9) {
             failed.push(Gate::Balance);
         }
         if self.repeats_undrivable(cand) {
@@ -220,7 +228,7 @@ impl<M: MechanicalModel> Solver<'_, M> {
                 let asked_rotation = p.target.is_some_and(|t| t.centre < p.measured_ua);
                 p.countersteer_s > COUNTERSTEER_S_PER_PASS
                     && !asked_rotation
-                    && p.predicted_ua < p.measured_ua - Degrees::new(1e-6)
+                    && p.predicted_ua < p.measured_ua - Degrees::new(COUNTERSTEER_MARGIN_DEG)
             })
         {
             failed.push(Gate::Countersteer);
@@ -242,12 +250,13 @@ impl<M: MechanicalModel> Solver<'_, M> {
         })
     }
 
+    #[inline]
+    fn score(e: &Evaluated) -> f64 {
+        e.pace - EXCESS_WEIGHT * e.band_excess
+    }
+
     fn better(a: &Evaluated, b: &Evaluated) -> bool {
-        if (a.band_excess - b.band_excess).abs() > EXCESS_EPS {
-            a.band_excess < b.band_excess
-        } else {
-            a.pace > b.pace + 1e-9
-        }
+        Self::score(a) > Self::score(b) + 1e-9
     }
 
     fn changes(&self, from: &[i32], to: &[i32]) -> Vec<Change> {

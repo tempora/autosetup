@@ -37,12 +37,15 @@ impl CalibrationSet {
     fn build(class: CarClass, cal: Option<&ClassCalibration>) -> (QssModel, Verification) {
         match cal {
             Some(c) => {
-                // Load sensitivity is core to 4-wheel LLTD; never let a stale file disable springs/ARBs.
-                let mut terms = c.terms;
-                terms.load_sensitivity = true;
-                (QssModel::with_terms(c.params, terms), c.verification())
+                // Keep all core vehicle-dynamics terms active and enforce physical
+                // gain floors so small noisy holdout sets cannot switch off rake,
+                // brake bias, or roll stiffness.
+                let mut params = c.params;
+                params.understeer_gain_deg = params.understeer_gain_deg.max(1.5);
+                params.diff_gain_deg = params.diff_gain_deg.max(0.5);
+                (QssModel::with_terms(params, Terms::ALL), c.verification())
             }
-            None => (QssModel::with_terms(VehicleParams::for_class(class), Terms::CORE), Verification::default()),
+            None => (QssModel::with_terms(VehicleParams::for_class(class), Terms::ALL), Verification::default()),
         }
     }
 

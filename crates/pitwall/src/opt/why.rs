@@ -63,6 +63,10 @@ fn direction(kind: DimKind, up: bool) -> &'static str {
         (DimKind::BrakeBias, false) => "more to the front",
         (DimKind::DiffPreload | DimKind::DiffPower | DimKind::DiffCoast, true) => "more locking",
         (DimKind::DiffPreload | DimKind::DiffPower | DimKind::DiffCoast, false) => "less locking",
+        (DimKind::ToeFront | DimKind::ToeRear, true) => "more toe-in",
+        (DimKind::ToeFront | DimKind::ToeRear, false) => "more toe-out",
+        (DimKind::FrontWing, true) => "more",
+        (DimKind::FrontWing, false) => "less",
         (_, true) => "stiffer",
         (_, false) => "softer",
     }
@@ -72,6 +76,7 @@ fn direction(kind: DimKind, up: bool) -> &'static str {
 fn move_words(kind: DimKind, up: bool) -> String {
     match kind {
         DimKind::BrakeBias => format!("{} {}", kind.label(), direction(kind, up)),
+        DimKind::ToeFront | DimKind::ToeRear => format!("{} ({})", kind.label(), direction(kind, up)),
         DimKind::DiffPreload | DimKind::DiffPower | DimKind::DiffCoast => {
             format!("{} {}", if up { "more" } else { "less" }, kind.label())
         }

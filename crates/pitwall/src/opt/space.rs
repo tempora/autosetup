@@ -19,12 +19,19 @@ use crate::setup::{CarSetup, MechanicalSetup};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum DimKind {
+    FrontWing,
     RideHeightFront,
     RideHeightRear,
     ArbFront,
     ArbRear,
     SpringFront,
     SpringRear,
+    ToeFront,
+    ToeRear,
+    SlowBumpFront,
+    SlowBumpRear,
+    SlowReboundFront,
+    SlowReboundRear,
     DiffPreload,
     DiffPower,
     DiffCoast,
@@ -32,15 +39,23 @@ pub enum DimKind {
 }
 
 impl DimKind {
-    // Wing is excluded from the pure-mechanical QSS search until a calibrated
-    // drag model exists: without drag, adding wing would look like free grip.
-    pub const ALL: [Self; 10] = [
+    // Rear wing is excluded from the pure-mechanical QSS search until a
+    // calibrated drag model exists; front wing is searched purely as an
+    // aero-balance lever (no drag-less downforce inflation).
+    pub const ALL: [Self; 17] = [
+        Self::FrontWing,
         Self::RideHeightFront,
         Self::RideHeightRear,
         Self::ArbFront,
         Self::ArbRear,
         Self::SpringFront,
         Self::SpringRear,
+        Self::ToeFront,
+        Self::ToeRear,
+        Self::SlowBumpFront,
+        Self::SlowBumpRear,
+        Self::SlowReboundFront,
+        Self::SlowReboundRear,
         Self::DiffPreload,
         Self::DiffPower,
         Self::DiffCoast,
@@ -49,12 +64,19 @@ impl DimKind {
 
     pub const fn keys(self) -> &'static [&'static str] {
         match self {
+            Self::FrontWing => &["VM_FRONT_WING"],
             Self::RideHeightFront => &["WM_RIDEHEIGHT-W_FL", "WM_RIDEHEIGHT-W_FR"],
             Self::RideHeightRear => &["WM_RIDEHEIGHT-W_RL", "WM_RIDEHEIGHT-W_RR"],
             Self::ArbFront => &["VM_FRONT_ANTISWAY"],
             Self::ArbRear => &["VM_REAR_ANTISWAY"],
             Self::SpringFront => &["WM_SPRING-W_FL", "WM_SPRING-W_FR"],
             Self::SpringRear => &["WM_SPRING-W_RL", "WM_SPRING-W_RR"],
+            Self::ToeFront => &["VM_FRONT_TOEIN"],
+            Self::ToeRear => &["VM_REAR_TOEIN"],
+            Self::SlowBumpFront => &["WM_SLOWBUMP-W_FL", "WM_SLOWBUMP-W_FR"],
+            Self::SlowBumpRear => &["WM_SLOWBUMP-W_RL", "WM_SLOWBUMP-W_RR"],
+            Self::SlowReboundFront => &["WM_SLOWREBOUND-W_FL", "WM_SLOWREBOUND-W_FR"],
+            Self::SlowReboundRear => &["WM_SLOWREBOUND-W_RL", "WM_SLOWREBOUND-W_RR"],
             Self::DiffPreload => &["VM_DIFF_PRELOAD"],
             Self::DiffPower => &["VM_DIFF_POWER"],
             Self::DiffCoast => &["VM_DIFF_COAST"],
@@ -65,9 +87,23 @@ impl DimKind {
     // Clicks one proposal may move this setting.
     pub const fn reach(self) -> i32 {
         match self {
-            Self::ArbFront | Self::ArbRear | Self::DiffPower | Self::DiffCoast => 1,
-            Self::SpringFront | Self::SpringRear => 1,
-            Self::RideHeightFront | Self::RideHeightRear | Self::DiffPreload | Self::BrakeBias => 2,
+            Self::FrontWing
+            | Self::ArbFront
+            | Self::ArbRear
+            | Self::SpringFront
+            | Self::SpringRear
+            | Self::ToeFront
+            | Self::ToeRear
+            | Self::DiffPower
+            | Self::DiffCoast => 1,
+            Self::RideHeightFront
+            | Self::RideHeightRear
+            | Self::SlowBumpFront
+            | Self::SlowBumpRear
+            | Self::SlowReboundFront
+            | Self::SlowReboundRear
+            | Self::DiffPreload
+            | Self::BrakeBias => 2,
         }
     }
 
@@ -77,12 +113,19 @@ impl DimKind {
 
     pub const fn label(self) -> &'static str {
         match self {
+            Self::FrontWing => "front wing",
             Self::RideHeightFront => "front ride height",
             Self::RideHeightRear => "rear ride height",
             Self::ArbFront => "front anti-roll bar",
             Self::ArbRear => "rear anti-roll bar",
             Self::SpringFront => "front springs",
             Self::SpringRear => "rear springs",
+            Self::ToeFront => "front toe",
+            Self::ToeRear => "rear toe",
+            Self::SlowBumpFront => "front slow bump",
+            Self::SlowBumpRear => "rear slow bump",
+            Self::SlowReboundFront => "front slow rebound",
+            Self::SlowReboundRear => "rear slow rebound",
             Self::DiffPreload => "diff preload",
             Self::DiffPower => "diff power ramp",
             Self::DiffCoast => "diff coast ramp",

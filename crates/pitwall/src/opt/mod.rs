@@ -108,12 +108,20 @@ pub fn plan<M: MechanicalModel>(model: &M, input: &PlanInput<'_>) -> Proposal {
         toggles: input.toggles,
     }
     .solve();
+    // Lock any slow-damper keys the unified balance solver already moved so the
+    // fast-damper/histogram pass does not overwrite or duplicate them.
+    let mut damper_locks = search_locks;
+    for c in &solution.changes {
+        for k in c.kind.keys() {
+            damper_locks.insert((*k).to_string());
+        }
+    }
     let dampers = plan_dampers(&DamperInput {
         setup: input.setup,
         history: input.damper_history,
         kerbs_unstable: input.flags.kerbs_unstable,
         main_changes: !solution.changes.is_empty(),
-        locks: &search_locks,
+        locks: &damper_locks,
         target: &target,
         chosen: &solution.chosen,
     });

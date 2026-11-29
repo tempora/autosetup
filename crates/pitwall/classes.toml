@@ -44,17 +44,23 @@ third_packers_lo = 0.05
 max_platform_changes = 1
 
 # Fast-neutral balance window centres, road-wheel degrees of understeer angle
-# as [low speed, high speed] (docs/approach-and-architecture.md §3).  The
-# half-width is feel_tolerance_deg.  Braking has none: it stays anchored on the
-# stint as driven.
+# as [low speed, high speed], calibrated to the median of real LMU telemetry
+# per class (62 GT3, 14 LMP2, 11 Hypercar stints).  The half-width is
+# feel_tolerance_deg.  Braking has none: it stays anchored on the stint as
+# driven.
 [default.fast_neutral]
-entry = [-0.05, 0.25]
-mid = [0.10, 0.35]
-exit = [0.35, 0.20]
+entry = [0.75, 0.75]
+mid = [1.90, 1.40]
+exit = [0.75, 0.85]
 
 [GT3]
 wheelbase_m = 2.65
 front_rh_at_min = true
+
+[GT3.fast_neutral]
+entry = [0.75, 0.75]
+mid = [1.90, 1.40]
+exit = [0.75, 0.85]
 
 [LMP2]
 wheelbase_m = 3.00
@@ -64,6 +70,11 @@ feel_tolerance_deg = 0.20
 brake_temp_front = [400.0, 1000.0]
 brake_temp_rear = [400.0, 1000.0]
 brake_pressure_pct = [90.0, 94.0]
+
+[LMP2.fast_neutral]
+entry = [0.35, 0.75]
+mid = [1.45, 1.75]
+exit = [0.35, 0.40]
 
 [LMP2_ELMS]
 damper_knee_mm_s = 40.0
@@ -83,3 +94,8 @@ spread_rear = [3.0, 12.0]
 brake_temp_front = [380.0, 1000.0]
 brake_temp_rear = [300.0, 1000.0]
 brake_pressure_pct = [93.0, 100.0]
+
+[Hyper.fast_neutral]
+entry = [0.25, 0.30]
+mid = [1.15, 0.60]
+exit = [0.15, 0.35]
