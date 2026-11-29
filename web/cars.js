@@ -1,4 +1,4 @@
-import {sv, svgBox, css, fx, signed, t} from "./state.js";
+import {sv, svgBox, C, fx, signed, t} from "./state.js";
 
 function spline(pts, closed = true) {
  const f = v => +v.toFixed(4);
@@ -137,17 +137,17 @@ export function drawSide(box, plat, car) {
  const svg = svgBox(box, W, H);
  const cur = plat && plat.current, nxt = plat && plat.proposed;
  const [af, ar] = car.axles, ref = cur ? (cur.rh_front + cur.rh_rear) / 2 : 0;
- svg.append(sv("line", {x1: 10, x2: W - 10, y1: ground, y2: ground, stroke: css("--line"), "stroke-width": 1}));
+ svg.append(sv("line", {x1: 10, x2: W - 10, y1: ground, y2: ground, stroke: C.line, "stroke-width": 1}));
  for (const a of car.axles) for (const [rr, w] of [[1, 2.5], [0.6, 1.5]])  // tyre and rim
-  svg.append(sv("circle", {cx: x0 + a * L, cy: ground - car.r * L, r: car.r * L * rr, fill: "none", stroke: css("--muted"), "stroke-width": w}));
+  svg.append(sv("circle", {cx: x0 + a * L, cy: ground - car.r * L, r: car.r * L * rr, fill: "none", stroke: C.ink3, "stroke-width": w}));
  const body = (p, dash) => {
   // The body pitched by the ride heights at the axles, straight through between and beyond.
   const lift = x => p ? ((p.rh_front + (p.rh_rear - p.rh_front) * (x - af) / (ar - af)) - ref) * k : 0;
   const f = (x, y) => [x0 + x * L, ground - y * L - lift(x)];
-  const attrs = {fill: "none", stroke: dash ? css("--muted") : css("--text"), "stroke-linejoin": "round", "stroke-linecap": "round", "stroke-dasharray": dash ? "5 4" : "none"};
+  const attrs = {fill: "none", stroke: dash ? C.ink3 : C.cream, "stroke-linejoin": "round", "stroke-linecap": "round", "stroke-dasharray": dash ? "5 4" : "none"};
   svg.append(sv("path", {...attrs, "stroke-width": 2.5, d: carPath(car.side, f)}));
   for (const d of car.sideExtra) svg.append(sv("path", {...attrs, "stroke-width": 1.75, d: carPath(d, f)}));
-  if (!dash) for (const d of car.sideDetail || []) svg.append(sv("path", {...attrs, stroke: css("--muted"), "stroke-width": 1.25, d: carPath(d, f)}));
+  if (!dash) for (const d of car.sideDetail || []) svg.append(sv("path", {...attrs, stroke: C.ink3, "stroke-width": 1.25, d: carPath(d, f)}));
  };
  // The proposed body only when it sits visibly apart; a pixel off just doubles every line.
  const moved = cur && nxt && Math.max(Math.abs(nxt.rh_front - cur.rh_front), Math.abs(nxt.rh_rear - cur.rh_rear)) * k >= 3;
@@ -192,14 +192,14 @@ export function drawTop(box, changes, car) {
   }
   svg.append(sv("path", {d: d + "Z", fill: "none", stroke, "stroke-width": width, "stroke-linejoin": "round"}));
  };
- poly([...car.half, ...[...car.half].reverse().map(([u, v]) => [-u, v])], css("--text"), 2.5, car.smooth);
- for (const t2 of car.tops || []) poly(t2, css("--muted"), 1.75, false);
- for (const d of car.topDetail || []) svg.append(sv("path", {d: carPath(d, (u, v) => P(u, v)), fill: "none", stroke: css("--muted"),
+ poly([...car.half, ...[...car.half].reverse().map(([u, v]) => [-u, v])], C.cream, 2.5, car.smooth);
+ for (const t2 of car.tops || []) poly(t2, C.ink3, 1.75, false);
+ for (const d of car.topDetail || []) svg.append(sv("path", {d: carPath(d, (u, v) => P(u, v)), fill: "none", stroke: C.ink3,
   "stroke-width": 1.25, "stroke-linejoin": "round", "stroke-linecap": "round"}));
  const wh = car.wheel;
  for (const v of car.axles) for (const sgn of [-1, 1]) {
   const [x, y] = P(sgn * wh.u + wh.w / 2, v - wh.l / 2);
-  svg.append(sv("rect", {x, y, width: wh.l * L, height: wh.w * L, fill: "none", stroke: css("--muted"), "stroke-width": 1.75,
+  svg.append(sv("rect", {x, y, width: wh.l * L, height: wh.w * L, fill: "none", stroke: C.ink3, "stroke-width": 1.75,
    "stroke-dasharray": wh.hidden ? "3 2" : "none"}));  // a prototype's wheels sit under the bodywork
  }
  const half = Math.max(...car.half.map(h => h[0])) * L;
@@ -213,14 +213,14 @@ export function drawTop(box, changes, car) {
   (taken[where][n] = taken[where][n] || []).push([x0, x1]);
   return n;
  };
- changes.forEach(c => {
+ changes.forEach((c, i) => {
   const [side, v] = spot(c.keys[0], car);
-  const [x, y] = P(side * wh.u, v), up = side >= 0, a = 6, text = c.name;
-  const tw = text.length * 6.6, cx = Math.min(W - tw / 2 - 2, Math.max(tw / 2 + 2, x)), n = row(up ? "up" : "down", cx - tw / 2 - 6, cx + tw / 2 + 6);
-  svg.append(sv("polygon", {points: c.delta > 0 ? `${x},${y - a} ${x - a},${y + a} ${x + a},${y + a}` : `${x},${y + a} ${x - a},${y - a} ${x + a},${y - a}`, fill: css("--text")}));
-  const ty = up ? cy - half - 10 - n * 14 : cy + half + 20 + n * 14, tx = cx;
-  const txEl = sv("text", {x: tx, y: ty, "text-anchor": "middle", class: "v"}, text);
-  txEl.style.fontSize = "11px";
-  svg.append(sv("line", {x1: x, y1: up ? y - a - 2 : y + a + 2, x2: tx, y2: up ? ty + 3 : ty - 11, stroke: css("--line"), "stroke-width": 1}), txEl);
+  const [x, y] = P(side * wh.u, v), up = side >= 0, a = 6, text = c.name, rise = (c.after ?? 0) > (c.before ?? 0);
+  const tw = text.length * 6.4, cx = Math.min(W - tw / 2 - 2, Math.max(tw / 2 + 2, x)), n = row(up ? "up" : "down", cx - tw / 2 - 6, cx + tw / 2 + 6);
+  svg.append(sv("polygon", {points: rise ? `${x},${y - a} ${x - a},${y + a} ${x + a},${y + a}` : `${x},${y + a} ${x - a},${y - a} ${x + a},${y - a}`, fill: C.cream, "data-k": i}));
+  const ty = up ? cy - half - 10 - n * 15 : cy + half + 22 + n * 15, tx = cx;
+  const txEl = sv("text", {x: tx, y: ty, "text-anchor": "middle", class: "v", "data-k": i}, text);
+  txEl.style.fontSize = "12px";
+  svg.append(sv("line", {x1: x, y1: up ? y - a - 2 : y + a + 2, x2: tx, y2: up ? ty + 3 : ty - 11, stroke: C.line, "stroke-width": 1}), txEl);
  });
 }

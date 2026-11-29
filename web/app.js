@@ -1,72 +1,49 @@
-import {$, el, sv, css, clamp, fmtLap, fx, signed, when, fmtStamp, api, ipc, LANGS, LANG, t, loadStrings, UNIT, setShortTracks, shortTrack, className, carName, showError, S, LA, pills, refreshThumbs, stintNo, racingLaps, lapKey, parseKey, bestLap, keyOk, bestOverall, compare, timeAt, lapT, readK} from "./state.js";
-import {buildGeo, fitNow, initMap} from "./map.js";
-import {buildDock, setPlay, initTraces, initAnalysisLoop} from "./traces.js";
+/* The app shell: navigation, the one-second poll on /api/state (live session, imports, updates), and the
+   pages without tools of their own: Home, History, Driver, Settings, About. Lap Analysis lives in lap.js,
+   Setup in setup.js. Sessions open from Home, History or the live game; S.history marks one opened by hand. */
+import {$, el, sv, fmtLap, fx, when, fmtStamp, api, ipc, LANGS, LANG, t, loadStrings, UNIT, setShortTracks, shortTrack, className, carName, showError,
+ S, C, ICON, icon, heading, menu, seg, placeSegs} from "./state.js";
+import {loadStints, refreshLap, showLap, leaveLap, initLap} from "./lap.js";
 import {loadProposal, renderSetup} from "./setup.js";
 
-// ---------- theme ----------
-const LIGHT = matchMedia("(prefers-color-scheme: light)");
-function themePref() { try { return localStorage.getItem("autosetup.theme") || "dark"; } catch (e) { return "dark"; } }
-function setThemePref(p) {
- try { localStorage.setItem("autosetup.theme", p); } catch (e) {}
- document.documentElement.dataset.theme = p === "system" ? (LIGHT.matches ? "light" : "dark") : p;
- redraw();
-}
-LIGHT.addEventListener("change", () => { if (themePref() === "system") setThemePref("system"); });
-
-const SCHEMES = ["red", "violet", "plum", "iris"];
-function schemePref() { try { const s = localStorage.getItem("autosetup.scheme"); return SCHEMES.includes(s) ? s : "red"; } catch (e) { return "red"; } }
-function setSchemePref(s) {
- try { localStorage.setItem("autosetup.scheme", s); } catch (e) {}
- if (s === "red") delete document.documentElement.dataset.scheme; else document.documentElement.dataset.scheme = s;
- redraw();
-}
+const SCREENS = ["home", "lap", "setup", "history", "driver", "settings"];
 
 // ---------- screens and nav ----------
 function show(screen) {
+ if (S.screen === "lap" && screen !== "lap") leaveLap();
  S.screen = screen;
- for (const s of ["home", "analysis", "setup", "history", "driver", "settings"]) $("screen-" + s).classList.toggle("on", s === screen);
- for (const b of document.querySelectorAll(".tab")) b.classList.toggle("on", b.dataset.screen === screen);
+ for (const s of SCREENS) $("s-" + s).classList.toggle("on", s === screen);
  renderNav();
  if (screen === "home") loadHome();
- if (screen === "analysis") setTimeout(() => { renderAnalysisBar(); drawAnalysis(); }, 0);
+ if (screen === "lap") showLap();
  if (screen === "setup") { if (!S.proposal) loadProposal(); renderSetup(); }
  if (screen === "history") loadHistory();
  if (screen === "driver") loadDriver();
  if (screen === "settings") loadSettings();
- requestAnimationFrame(refreshThumbs);
- window.scrollTo(0, 0);
+ requestAnimationFrame(placeSegs);
 }
 
-for (const b of document.querySelectorAll(".tab")) b.onclick = () => { if (!b.disabled) show(b.dataset.screen); };
+for (const b of document.querySelectorAll(".navlink[data-screen]")) b.onclick = () => { if (!b.disabled && !b.classList.contains("on")) show(b.dataset.screen); };
+$("more").onclick = e => menu(e.currentTarget, [["driver", "menu.driver"], ["settings", "menu.settings"], ["about", "menu.about"]].map(([v, k]) => ({v, label: t(k), on: S.screen === v})),
+ v => v === "about" ? openAbout() : show(v));
+$("allhist").onclick = () => show("history");
 
 function renderNav() {
  const has = !!S.session, o = S.live;
- $("tab-analysis").disabled = !has && o.state !== "live";
- $("tab-setup").disabled = !has;
- const s = S.session, track = s ? s.layout : o.state === "live" ? o.track || "" : "", car = s ? s.car_name : o.state === "live" ? o.vehicle || "" : "";
- $("ctx").textContent = track ? `${shortTrack(track)} · ${car}` : "";
- $("a-track").textContent = shortTrack(track); $("a-car").textContent = car;
- $("a-model").textContent = s && s.model ? carName(s.model) : "";
- $("live").classList.toggle("on", o.state === "live");
- $("live-text").textContent = o.state === "live" ? t("nav.live", {session: o.session_name || o.track || ""}) : o.state === "menu" ? t("nav.menu_open") : t("nav.off");
+ for (const b of document.querySelectorAll(".navlink[data-screen]")) {
+  b.classList.toggle("on", b.dataset.screen === S.screen);
+  b.disabled = (b.dataset.screen === "lap" && !has && o.state !== "live") || (b.dataset.screen === "setup" && !has);
+ }
+ $("live").hidden = o.state !== "live";
+ $("live-text").textContent = o.state === "live" ? t("nav.live", {session: o.session_name || o.track || ""}) : "";
  $("hist-back").hidden = !(S.history && o.state === "live");
 }
 
 $("hist-back").onclick = async () => {
  S.history = false;
- if (S.live.state === "live" && S.live.session) { await openSession(S.live.session, false); show("analysis"); }
+ if (S.live.state === "live" && S.live.session) { await openSession(S.live.session, false); show("lap"); }
  else { S.session = null; S.stints = []; renderNav(); show("home"); }
 };
-
-function openMenu() { $("menu").classList.add("open"); $("menu-btn").setAttribute("aria-expanded", "true"); }
-function closeMenu() { $("menu").classList.remove("open"); $("menu-btn").setAttribute("aria-expanded", "false"); }
-$("menu-btn").onclick = e => { e.stopPropagation(); $("menu").classList.contains("open") ? closeMenu() : openMenu(); };
-document.addEventListener("click", e => { if (!e.target.closest(".menu-wrap")) closeMenu(); });
-for (const b of document.querySelectorAll("[data-go]")) b.onclick = () => { closeMenu(); if (b.dataset.go === "about") openAbout(); else show(b.dataset.go); };
-document.addEventListener("keydown", e => {
- if (e.key === "Escape") { if ($("menu").classList.contains("open")) closeMenu(); else if (!$("about").hidden) $("about").hidden = true; return; }
- if (e.code === "Space" && S.screen === "analysis" && !/INPUT|BUTTON|TEXTAREA/.test(e.target.tagName)) { e.preventDefault(); setPlay(!S.play); }
-});
 
 // ---------- tooltips ----------
 const tip = $("tip");
@@ -78,148 +55,36 @@ async function openSession(id, history) {
  const sessions = (await api("/api/sessions")).sessions;
  S.session = sessions.find(s => s.id === id) || null;
  S.history = history && !!S.session;
- S.a = S.b = null; S.proposal = null; S.open = new Set(); S.t = 0; setPlay(false); S.follow = false;
+ S.a = S.b = null; S.proposal = null; S.from = null; S.status = ""; S.open = new Set();
  renderNav();
  await loadStints(false);
 }
 
-let stintsRun = null, stintsQueued = null;
-function loadStints(keep = true) {
- if (stintsRun) { stintsQueued = stintsQueued === null ? keep : stintsQueued && keep; return stintsRun; }
- stintsRun = (async () => { try { await loadStintsNow(keep); } finally { stintsRun = null; if (stintsQueued !== null) { const k = stintsQueued; stintsQueued = null; loadStints(k); } } })();
- return stintsRun;
-}
-
-async function loadStintsNow(keep) {
- if (!S.session) { S.stints = []; renderStints(); drawAnalysis(); return; }
- const before = S.stints.length;
- S.stints = (await api(`/api/stints?session=${S.session.id}`)).stints;
- if (!keep || S.stints.length !== before) { if (!keep) { S.a = null; S.b = null; } }
- S.proposal = null;
- await loadMap();
- pickDefaults();
- renderStints();
- await loadLaps();
- if (S.screen === "setup") loadProposal();
-}
-
-function pickDefaults() {
- if (!keyOk(S.a)) { const st = [...S.stints].reverse().find(s => bestLap(s)) || null, l = st && bestLap(st); S.a = l ? lapKey(st.id, l.seq) : null; }
- if (S.b && (!keyOk(S.b) || S.b === S.a)) S.b = null;
- if (S.a) S.open.add(parseKey(S.a).stint);
- if (S.b) S.open.add(parseKey(S.b).stint);
-}
-
-function pickLap(k) {
- if (k === S.a) { S.a = S.b; S.b = null; }
- else if (k === S.b) S.b = null;
- else if (!S.a) S.a = k;
- else S.b = k;
- renderStints(); loadLaps();
-}
-
-function renderStints() {
- const g = $("stints");
- if (!S.stints.length) { g.replaceChildren(el("div", {class: "st"}, "")); g.firstChild.append(el("div", {class: "empty"}, t("stints.none"))); return; }
- const best = bestOverall();
- g.replaceChildren(...[...S.stints].reverse().map(st => {
-  const laps = racingLaps(st), div = el("div", {class: "st"});
-  if (!laps.length) { div.classList.add("nolap"); const h = el("div", {class: "sh"}); h.append(el("span", {class: "n"}, t("stint.n", {n: stintNo(st)})), el("span", {class: "sub"}, t("stint.nolap"))); div.append(h); return div; }
-  const bl = bestLap(st), open = S.open.has(st.id), isBest = best && best.s === st;
-  if (open) div.classList.add("open");
-  const h = el("button", {type: "button", class: "sh", "aria-expanded": open});
-  h.append(el("span", {class: "n"}, t("stint.n", {n: stintNo(st)})), el("span", {class: "bt" + (isBest ? " best" : "")}, fmtLap(bl && bl.time)),
-   el("span", {class: "sub"}, t(laps.length === 1 ? "stint.lap" : "stint.laps", {n: laps.length})), el("span", {class: "sub"}, isBest ? t("stint.best") : ""));
-  h.onclick = () => { if (S.open.has(st.id)) S.open.delete(st.id); else S.open.add(st.id); renderStints(); };
-  div.append(h);
-  if (open) {
-   const body = el("div", {class: "body"});
-   for (const l of laps) {
-    const k = lapKey(st.id, l.seq), r = el("button", {type: "button", class: "lr" + (k === S.a ? " isA" : "") + (k === S.b ? " isB" : ""), "aria-pressed": k === S.a || k === S.b});
-    const name = el("span", {}, t("lap.n", {n: l.lap}));
-    if (!l.clean) name.append(el("span", {class: "x"}, l.off_track ? t("lap.offtrack") : t("lap.notclean")));
-    // A and B only while two laps are compared; one lap open is just a filled dot
-    const mark = !(S.a && S.b) ? el("span", {class: "dot" + (k === S.a ? " on" : "")}) : k === S.a ? el("span", {class: "ab a"}, "A") : k === S.b ? el("span", {class: "ab b"}, "B") : el("span", {class: "dot"});
-    r.append(mark, name, el("span", {class: l.clean ? "" : "bad"}, fmtLap(l.time)));
-    r.onclick = () => pickLap(k);
-    body.append(r);
-   }
-   div.append(body);
-  }
-  return div;
- }));
-}
-
-async function loadMap() {
- if (!S.session) { S.map = null; return; }
- if (S.mapCtx === S.session.context && S.map) return;
- try { const r = await api("/api/trackmap?context=" + encodeURIComponent(S.session.context)); S.map = r.map; S.mapCtx = S.session.context; } catch (e) { S.map = null; }
-}
-
-const lapCache = new Map();
-async function getLap(k) {
- if (!k) return null;
- if (lapCache.has(k)) return lapCache.get(k);
- const {stint, seq} = parseKey(k);
- try { const l = await api(`/api/lap?stint=${stint}&seq=${seq}`); lapCache.set(k, l); return l; } catch (e) { showError(t("err.lap", {e: e.message})); return null; }
-}
-
-let lapsSeq = 0;
-async function loadLaps() {
- const my = ++lapsSeq;
- const [a, b] = await Promise.all([getLap(S.a), getLap(S.b)]);
- if (my !== lapsSeq) return;  // a newer pick is already loading
- S.lapA = a; S.lapB = b;
- S.delta = a && b ? a.trace.distance.map((d, i) => a.trace.time[i] == null ? null : a.trace.time[i] - timeAt(b, d)) : null;
- S.t = clamp(S.t, 0, lapT());
- buildGeo(); if (!S.follow) fitNow();
- renderAnalysisBar(); drawAnalysis();
-}
-
-function renderAnalysisBar() {
- if (!compare() && S.line === "delta") S.line = "pedals";
- pills("linemode", ["pedals", "delta"], [t("line.pedals"), t("line.delta")], S.line, v => { S.line = v; LA.dirty = true; });
- $("linemode").querySelectorAll("button")[1].disabled = !compare();
- const g = $("agap"), d = compare() ? S.lapA.time - S.lapB.time : null;
- g.textContent = d == null ? "" : `A ${signed(d, 3)} s ${t("gap.tob")}`; g.style.color = d < 0 ? "var(--green)" : "var(--red)";
-}
-
-function drawAnalysis() {
- if (S.screen !== "analysis") return;
- const waiting = !S.history && S.live.state === "live" && !S.stints.length;
- $("wait").hidden = !waiting; $("wait").textContent = waiting ? t("analysis.waiting") : "";
- readK(); buildDock(); LA.dirty = true;
- requestAnimationFrame(refreshThumbs);
-}
-
-function redraw() { if (S.screen === "analysis") drawAnalysis(); if (S.screen === "setup") renderSetup(); if (S.screen === "driver") loadDriver(); }
-
-// ---------- single poll on /api/state (ui stamp, watcher, live session) ----------
-let importStamp = null, uiStamp = null, down = false, refreshing = false;
+// ---------- the poll on /api/state (watcher, live session, updates) ----------
+let importStamp = null, uiStamp = null, down = false, refreshing = false;  // uiStamp: changes when a debug build sees web/ edited
 async function applyState(st) {
  S.state = st;
  renderUpdate(st.update);
  if (down || (uiStamp != null && st.ui && st.ui !== uiStamp)) { location.reload(); return; }
  if (st.ui) uiStamp = st.ui;
- down = false;
  const w = st.watcher || {};
  showError(w.last_error);
  if (st.live) {
   const o = st.live, was = S.live;
   S.live = o;
   if (!S.history && o.state === "live") {
-   if (o.session && (!S.session || S.session.id !== o.session)) { await openSession(o.session, false); if (S.screen === "home") show("analysis"); }
-   else if (!o.session && S.screen === "home") show("analysis");
+   if (o.session && (!S.session || S.session.id !== o.session)) { await openSession(o.session, false); if (S.screen === "home") show("lap"); }
+   else if (!o.session && S.screen === "home") show("lap");
   }
-  if (was.state !== o.state) { renderNav(); drawAnalysis(); }
+  if (was.state !== o.state) { renderNav(); refreshLap(); if (S.screen === "home") loadHome(); }
  }
- const stamp = `${w.imported}|${w.last_import}`;
- const imported = importStamp !== null && stamp !== importStamp;
+ const stamp = `${w.imported}|${w.last_import}`, imported = importStamp !== null && stamp !== importStamp;
  importStamp = stamp;
  if (imported && S.session) {
   if (!S.history && S.live.session && S.live.session !== S.session.id) await openSession(S.live.session, false);
   else await loadStints(true);
  }
+ if (imported && S.screen === "home") loadHome();
 }
 
 async function refresh() {
@@ -231,93 +96,113 @@ async function refresh() {
 }
 
 // ---------- home ----------
+const daysAgo = (d, n) => { const x = new Date(d); x.setDate(x.getDate() - n); return x; };
+const stampOf = d => `${t("fmt.date", {d: d.getDate(), m: d.getMonth() + 1, y: d.getFullYear()})} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 async function loadHome() {
- const box = $("home");
- let sessions = [], fact = "";
+ heading("h-cont", "cont", C.yellow, t("home.continue")); heading("h-status", "status", C.yellow, t("home.status"));
+ heading("h-week", "week", C.blue, t("home.week")); heading("h-rec", "list", C.cream, t("home.recent"));
+ let sessions = [];
  try { sessions = (await api("/api/sessions")).sessions; } catch (e) { showError(e.message); }
- try { fact = (await api("/api/welcome")).fact || ""; } catch (e) {}
  const live = sessions.filter(s => s.laps > 0).sort((a, b) => when(b.recorded_at).k.localeCompare(when(a.recorded_at).k));
- const hero = el("div", {class: "hero"}), recent = el("div", {class: "recent"});
- hero.append(el("div", {class: "hello"}, t("home.hello")));
- if (fact) hero.append(el("div", {class: "fact"}, fact));
- const stat = el("div", {class: "stat"}), w = S.state && S.state.watcher;
- stat.innerHTML = `<span>${S.live.state === "live" ? t("nav.live", {session: S.live.session_name || S.live.track || ""}) : t("nav.off")}</span><span>${t("home.sessions", {n: `<b>${sessions.length}</b>`})}</span>` +
-  (w && w.last_import ? `<span>${t("home.lastimport", {when: `<b>${new Date(w.last_import * 1000).toLocaleString(LANG)}</b>`})}</span>` : "");
- hero.append(stat);
- if (!live.length) hero.append(el("div", {class: "fact"}, t("home.start")));
+ // status
+ const o = S.live, w = S.state && S.state.watcher, lv = el("span", {class: "hlive" + (o.state === "live" ? " on" : "")}); lv.append(el("i"),
+  o.state === "live" ? t("nav.live", {session: o.session_name || o.track || ""}) : o.state === "menu" ? t("nav.menu_open") : t("nav.off"));
+ const stat = (k, v) => { const r = el("div", {class: "hst"}); r.append(el("span", {}, t(k)), el("b", {}, v)); return r; };
+ $("statbody").replaceChildren(lv, stat("home.sessions", String(sessions.length)), ...(w && w.last_import ? [stat("home.lastimport", stampOf(new Date(w.last_import * 1000)))] : []));
+ // continue
+ const cont = $("contbody");
+ if (!live.length) { cont.className = "body contbody solo"; cont.replaceChildren(el("div", {class: "empty"}, t("home.start"))); }
  else {
-  const last = live[0], lw = when(last.recorded_at);
-  const c = el("div", {class: "cont"});
-  c.innerHTML = `<div class="k">${t("home.continue")}</div><div><div class="trk"></div><div class="car"><span class="nm"></span><span class="cls"></span></div></div><div class="lt">${fmtLap(last.best)}<small>${t("home.best", {date: lw.d})}</small></div>`;
-  c.querySelector(".trk").textContent = shortTrack(last.track); c.querySelector(".nm").textContent = last.car_name; c.querySelector(".cls").textContent = className(last.car_class);
-  const acts = el("div", {class: "acts"}), a1 = el("button", {type: "button", class: "btnp"}, t("home.open")), a2 = el("button", {type: "button", class: "btnt"}, t("home.next"));
-  a1.onclick = async () => { await openSession(last.id, true); show("analysis"); }; a2.onclick = async () => { await openSession(last.id, true); show("setup"); };
-  acts.append(a1, a2); c.append(acts); hero.append(c);
-  const ws = new Date(lw.date); ws.setDate(ws.getDate() - 6);
-  const wk = live.filter(s => when(s.recorded_at).date >= ws), week = el("div", {class: "week"});
-  for (const [v, k] of [[wk.length, "home.wk_sessions"], [wk.reduce((a, s) => a + s.laps, 0), "home.wk_laps"], [new Set(wk.map(s => s.track)).size, "home.wk_tracks"]]) { const d = el("div", {class: "wk"}); d.append(el("div", {class: "v"}, String(v)), el("div", {class: "k"}, t(k))); week.append(d); }
-  hero.append(week);
+  const last = live[0], lw = when(last.recorded_at), who = el("div", {class: "who"}), top = el("div"), car = el("div", {class: "car"}), best = el("div", {class: "best"});
+  car.append(el("span", {}, last.car_name), el("span", {class: "cls"}, className(last.car_class)));
+  best.append(el("b", {}, fmtLap(last.best)), el("span", {}, t("home.best", {date: lw.d})));
+  top.append(el("div", {class: "trk"}, shortTrack(last.track)), car, best);
+  const acts = el("div", {class: "acts"}), a1 = el("button", {type: "button", class: "btn p"}), a2 = el("button", {type: "button", class: "btn s"});
+  a1.innerHTML = `<svg viewBox="0 0 24 24">${ICON.map(C.bg)}</svg>`; a1.append(t("home.open"));
+  a2.innerHTML = `<svg viewBox="0 0 24 24">${ICON.sliders(C.cream)}</svg>`; a2.append(t("home.next"));
+  a1.onclick = async () => { await openSession(last.id, true); show("lap"); }; a2.onclick = async () => { await openSession(last.id, true); show("setup"); };
+  acts.append(a1, a2); who.append(top, acts);
+  const mapBox = el("div", {class: "hmap"});
+  cont.className = "body contbody"; cont.replaceChildren(who, mapBox);
+  api("/api/trackmap?context=" + encodeURIComponent(last.context)).then(r => r && r.map && outline(mapBox, r.map)).catch(() => {});
+  // this week: the seven days up to the last session
+  const ws = daysAgo(lw.date, 6), wk = live.filter(s => when(s.recorded_at).date >= ws);
+  $("weekbody").replaceChildren(...[[wk.length, "home.wk_sessions", "cont", C.yellow], [wk.reduce((a, s) => a + s.laps, 0), "home.wk_laps", "map", C.blue], [new Set(wk.map(s => s.track)).size, "home.wk_tracks", "week", C.red]]
+   .map(([v, k, ic, c]) => { const d = el("div", {class: "wk"}); d.innerHTML = icon(ic, c, 20); d.append(el("b", {}, String(v)), el("span", {}, t(k))); return d; }));
  }
- const rh = el("div", {class: "recenth"}), all = el("button", {type: "button", class: "linkbtn"}, t("home.all")); all.onclick = () => show("history");
- rh.append(el("span", {}, t("home.recent")), all); recent.append(rh);
- const seen = new Set();
- for (const s of live) { const k = s.car_name + "|" + s.track; if (seen.has(k)) continue; seen.add(k); if (seen.size > 6) break;
-  const r = el("button", {type: "button", class: "rr", "data-tip": t("tip.openanalysis")}), w2 = when(s.recorded_at);
-  r.append(el("span", {class: "t"}, shortTrack(s.track)), el("span", {class: "b"}, fmtLap(s.best)), el("span", {class: "s"}, s.car_name), el("span", {class: "d"}, w2.d));
-  r.onclick = async () => { await openSession(s.id, true); show("analysis"); }; recent.append(r); }
- box.replaceChildren(hero, recent);
+ if (!live.length) $("weekbody").replaceChildren();
+ // recent: one row per car and track pair, newest first
+ const seen = new Set(), rows = [];
+ for (const s of live) {
+  const k = s.car_name + "|" + s.track; if (seen.has(k)) continue; seen.add(k); if (seen.size > 6) break;
+  const r = el("button", {type: "button", class: "rr", "data-tip": t("tip.openanalysis")}), car = el("span", {class: "s"});
+  car.append(el("span", {}, s.car_name), el("span", {class: "cls"}, className(s.car_class)));
+  r.append(el("span", {class: "t"}, shortTrack(s.track)), car, el("span", {class: "b"}, fmtLap(s.best)), el("span", {class: "d"}, when(s.recorded_at).d), el("span", {class: "arr"}));
+  r.onclick = async () => { await openSession(s.id, true); show("lap"); };
+  rows.push(r);
+ }
+ $("recbody").replaceChildren(...rows);
 }
 
-// ---------- history ----------
+// The track of the last session from its recorded outline, the start line marked.
+function outline(box, map) {
+ const P = map.points.map(p => [p[1], -p[2]]); if (!P.length) return;
+ const xs = P.map(p => p[0]), ys = P.map(p => p[1]), pad = 40, x0 = Math.min(...xs) - pad, y0 = Math.min(...ys) - pad;
+ const svg = sv("svg", {viewBox: `${x0} ${y0} ${Math.max(...xs) + pad - x0} ${Math.max(...ys) + pad - y0}`, preserveAspectRatio: "xMidYMid meet", "aria-label": map.layout});
+ const d = P.map((p, i) => `${i ? "L" : "M"}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join("") + "Z";
+ svg.append(sv("path", {d, fill: "none", stroke: C.panel2, "stroke-width": 26, "stroke-linejoin": "round"}),
+  sv("path", {d, fill: "none", stroke: C.cream, "stroke-width": 5, "stroke-linejoin": "round", pathLength: 1, style: "stroke-dasharray:1;animation:draw 1.8s cubic-bezier(.16,1,.3,1) .3s both"}),
+  sv("circle", {cx: P[0][0], cy: P[0][1], r: 13, fill: C.yellow}));
+ box.replaceChildren(svg);
+}
+
+// ---------- history: one group per car and track, sessions inside ----------
 async function loadHistory() {
  let sessions = [];
  try { sessions = (await api("/api/sessions")).sessions; } catch (e) { showError(e.message); }
  const m = new Map();
  sessions.filter(s => s.laps > 0).forEach(s => { const k = s.car_name + "|" + s.track; if (!m.has(k)) m.set(k, {k, car: s.car_name, model: s.model ? carName(s.model) : "", track: s.track, cls: className(s.car_class), sess: []}); m.get(k).sess.push(s); });
- S.groups = [...m.values()].map(g => { g.sess.sort((a, b) => when(b.recorded_at).k.localeCompare(when(a.recorded_at).k)); g.best = Math.min(...g.sess.map(s => s.best).filter(v => v != null)); g.laps = g.sess.reduce((a, s) => a + s.laps, 0); g.last = when(g.sess[0].recorded_at); return g; });
+ S.groups = [...m.values()].map(g => { g.sess.sort((a, b) => when(b.recorded_at).k.localeCompare(when(a.recorded_at).k)); const bs = g.sess.map(s => s.best).filter(v => v != null); g.best = bs.length ? Math.min(...bs) : null; g.laps = g.sess.reduce((a, s) => a + s.laps, 0); g.last = when(g.sess[0].recorded_at); return g; });
  if (!S.hopen.size && S.groups.length) S.hopen.add([...S.groups].sort((a, b) => b.last.k.localeCompare(a.last.k))[0].k);
  renderHistory();
 }
 
+// Best so far, session by session.
 function spark(g) {
  const pts = [...g.sess].reverse().map(s => s.best).filter(v => v != null);
  if (pts.length < 2) return el("span", {class: "sub"}, t("history.one"));
  let run = Infinity; const pb = pts.map(v => (run = Math.min(run, v))), lo = Math.min(...pb), hi = Math.max(...pb), W = 150, H = 30, X = i => i / (pb.length - 1) * (W - 8) + 4, Y = v => hi === lo ? H / 2 : 4 + (v - lo) / (hi - lo) * (H - 8);
  const s = sv("svg", {class: "spark", viewBox: `0 0 ${W} ${H}`, "aria-label": t("history.trend")});
- s.append(sv("path", {d: pb.map((v, i) => `${i ? "L" : "M"}${X(i).toFixed(1)},${Y(v).toFixed(1)}`).join(""), fill: "none", stroke: css("--pri"), "stroke-width": 1.8, "stroke-linejoin": "round"}), sv("circle", {cx: X(pb.length - 1), cy: Y(pb.at(-1)), r: 3, fill: css("--pri")}));
+ s.append(sv("path", {d: pb.map((v, i) => `${i ? "L" : "M"}${X(i).toFixed(1)},${Y(v).toFixed(1)}`).join(""), fill: "none", stroke: C.cream, "stroke-width": 1.8, "stroke-linejoin": "round"}), sv("circle", {cx: X(pb.length - 1), cy: Y(pb.at(-1)), r: 3.5, fill: C.yellow}));
  return s;
 }
 
 function renderHistory() {
- const box = $("history"), groups = S.groups || [];
- const bar = el("div", {class: "bar"}), search = el("label", {class: "search"}), inp = el("input", {type: "search", placeholder: t("history.search"), "aria-label": t("history.search")});
+ const groups = S.groups || [], bar = $("histbar"), h = el("h2"); h.innerHTML = icon("list", C.cream); h.append(t("nav.history"));
+ const search = el("label", {class: "search"}), inp = el("input", {type: "search", placeholder: t("history.search"), "aria-label": t("history.search")});
  inp.value = S.hq; inp.oninput = () => { S.hq = inp.value; renderList(); };
- search.innerHTML = '<svg class="ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>'; search.append(inp);
- const classes = ["all", ...[...new Set(groups.map(g => g.cls))].sort()];
- const count = el("span", {class: "count"});
- bar.append(search, el("span", {class: "kq"}, t("history.class")), pills(null, classes, classes.map(c => c === "all" ? t("history.all") : c), S.hcls, v => { S.hcls = v; renderList(); }),
-  el("span", {class: "kq"}, t("history.sort")), pills(null, ["recent", "track", "laps"], [t("history.recent"), t("history.track"), t("history.mostlaps")], S.hsort, v => { S.hsort = v; renderList(); }), el("span", {class: "grow"}), count);
- const list = el("div", {class: "hl"});
- box.replaceChildren(bar, list);
+ search.innerHTML = '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>'; search.append(inp);
+ const classes = ["all", ...[...new Set(groups.map(g => g.cls))].sort()], count = el("span", {class: "count"});
+ bar.replaceChildren(h, search, seg(null, classes, classes.map(c => c === "all" ? t("history.all") : c), S.hcls, v => { S.hcls = v; renderList(); }),
+  seg(null, ["recent", "track", "laps"], [t("history.recent"), t("history.track"), t("history.mostlaps")], S.hsort, v => { S.hsort = v; renderList(); }), el("span", {class: "sp"}), count);
+ const list = $("history");
  function renderList() {
   const q = S.hq.trim().toLowerCase();
-  let gs = groups.filter(g => (S.hcls === "all" || g.cls === S.hcls) && (!q || (g.car + " " + g.model + " " + g.track + " " + shortTrack(g.track)).toLowerCase().includes(q)));
+  const gs = groups.filter(g => (S.hcls === "all" || g.cls === S.hcls) && (!q || (g.car + " " + g.model + " " + g.track + " " + shortTrack(g.track)).toLowerCase().includes(q)));
   gs.sort(S.hsort === "track" ? (a, b) => shortTrack(a.track).localeCompare(shortTrack(b.track)) : S.hsort === "laps" ? (a, b) => b.laps - a.laps : (a, b) => b.last.k.localeCompare(a.last.k));
   count.textContent = t("history.count", {n: gs.length, s: gs.reduce((a, g) => a + g.sess.length, 0)});
-  if (!gs.length) { list.replaceChildren(el("div", {class: "grp empty"}, groups.length ? t("history.nomatch") : t("history.none"))); return; }
+  if (!gs.length) { list.replaceChildren(el("div", {class: "empty"}, groups.length ? t("history.nomatch") : t("history.none"))); return; }
   list.replaceChildren(...gs.map(g => {
-   const open = S.hopen.has(g.k), d = el("div", {class: "grp" + (open ? " open" : "")}), h = el("button", {type: "button", class: "gh", "aria-expanded": open});
-   const tcell = el("div"); tcell.append(el("div", {class: "trk"}, shortTrack(g.track)), el("div", {class: "sub"}, g.track));
-   const car = el("div", {class: "carc"}), top = el("div", {class: "car"});
-   top.append(el("span", {class: "nm", title: g.model || g.car}, g.model || g.car), el("span", {class: "cls"}, g.cls)); car.append(top);
-   if (g.model) car.append(el("div", {class: "sub", title: g.car}, g.car));
+   const open = S.hopen.has(g.k), d = el("div", {class: "hgrp" + (open ? " open" : "")}), hb = el("button", {type: "button", class: "gh", "aria-expanded": open});
+   const tc = el("div"); tc.append(el("div", {class: "t"}, shortTrack(g.track)), el("div", {class: "sub"}, g.track));
+   const cc = el("div"), car = el("div", {class: "car"}); car.append(el("span", {}, g.model || g.car), el("span", {class: "cls"}, g.cls)); cc.append(car); if (g.model) cc.append(el("div", {class: "sub"}, g.car));
    const n1 = el("div", {class: "num"}, String(g.sess.length)); n1.append(el("small", {}, t(g.sess.length === 1 ? "history.session" : "history.sessions")));
-   const n2 = el("div", {class: "num"}); n2.append(el("span", {class: "best"}, fmtLap(g.best)), el("small", {}, t(g.laps === 1 ? "stint.lap" : "stint.laps", {n: g.laps})));
+   const n2 = el("div", {class: "num"}, fmtLap(g.best)); n2.append(el("small", {}, t(g.laps === 1 ? "stint.lap" : "stint.laps", {n: g.laps})));
    const sp = el("div"); sp.append(spark(g));
    const dt = el("div", {class: "date"}, g.last.d); dt.append(el("div", {class: "sub"}, g.last.t));
-   h.append(tcell, car, n1, n2, sp, dt); h.insertAdjacentHTML("beforeend", '<svg class="chev" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>');
-   h.onclick = () => { if (S.hopen.has(g.k)) S.hopen.delete(g.k); else S.hopen.add(g.k); renderList(); };
-   d.append(h);
+   hb.append(tc, cc, n1, n2, sp, dt, el("span", {class: "arr"}));
+   hb.onclick = () => { S.hopen.has(g.k) ? S.hopen.delete(g.k) : S.hopen.add(g.k); renderList(); };
+   d.append(hb);
    if (open) {
     const ss = el("div", {class: "hsess"}), hd = el("div", {class: "shead"});
     for (const k of ["history.h_session", "history.h_stints", "history.h_laps", "history.h_best", "history.h_tobest"]) hd.append(el("span", {}, t(k)));
@@ -325,9 +210,8 @@ function renderHistory() {
     for (const s of g.sess) {
      const w = when(s.recorded_at), pb = s.best === g.best, r = el("button", {type: "button", class: "sr", "data-tip": t("tip.openanalysis")}), dd = el("span", {}, w.d + " ");
      dd.append(el("span", {class: "k"}, w.t));
-     r.append(dd, el("span", {}, String(s.stints)), el("span", {}, String(s.laps)), el("span", {class: pb ? "pb" : ""}, fmtLap(s.best)), el("span", {class: "d"}, pb ? t("history.isbest") : `+${fx(s.best - g.best, 3)} s`));
-     r.insertAdjacentHTML("beforeend", '<svg class="go" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg>');
-     r.onclick = async () => { await openSession(s.id, true); show("analysis"); };
+     r.append(dd, el("span", {}, String(s.stints)), el("span", {}, String(s.laps)), el("span", {class: pb ? "pb" : ""}, fmtLap(s.best)), el("span", {class: "d"}, pb ? t("history.isbest") : `+${fx(s.best - g.best, 3)} s`), el("span", {class: "arr"}));
+     r.onclick = async () => { await openSession(s.id, true); show("lap"); };
      ss.append(r);
     }
     d.append(ss);
@@ -336,99 +220,97 @@ function renderHistory() {
   }));
  }
  renderList();
- requestAnimationFrame(refreshThumbs);
+ requestAnimationFrame(placeSegs);
 }
 
-// ---------- driver ----------
+// ---------- driver: each car's fingerprint on three feel axes ----------
 async function loadDriver() {
+ heading("h-driver", "driver", C.yellow, t("menu.driver"));
  const box = $("driver");
  let d; try { d = await api("/api/driver"); } catch (e) { showError(e.message); return; }
- if (!d.classes.length) { box.replaceChildren(el("div", {class: "sec empty"}, t("stints.none"))); return; }
- const COLS = ["--pri", "--ter", "--t1"];
+ if (!d.classes.length) { box.replaceChildren(el("div", {class: "empty"}, t("stints.none"))); return; }
+ const COLS = [C.yellow, C.blue, C.red, C.cream];
  const say = (v, neg, pos) => v == null ? t("driver.nofast") : Math.abs(v) < 0.005 ? t("driver.asusual") : `${t(v < 0 ? neg : pos)} ${fx(Math.abs(v), 2)}°`;
- box.replaceChildren(...d.classes.map(c => {
-  const sec = el("div", {class: "sec"}), h = el("h2", {}, className(c.car_class)); h.append(el("small", {}, t("stint.laps", {n: c.laps}))); sec.append(h);
-  if (!c.cars.length) { sec.append(el("div", {class: "muted"}, t("driver.none"))); return sec; }
-  const col = i => css(COLS[i % 3]);
-  const step = c.step || 0.25, M = c.span || 2 * step, OUT = 26;
+ const grid = el("div", {class: "drvgrid"});
+ grid.append(...d.classes.map(c => {
+  const sec = el("div", {class: "drv"}), h = el("h3", {}, className(c.car_class)); h.append(el("small", {}, t("stint.laps", {n: c.laps}))); sec.append(h);
+  if (!c.cars.length) { sec.append(el("div", {class: "empty"}, t("driver.none"))); return sec; }
+  const col = i => COLS[i % COLS.length], step = c.step || 0.25, M = c.span || 2 * step, OUT = 26;
   const W = 600, H = 500, cx = W / 2, cy = H / 2 + 6, R = 180, AX = [
    {k: "front", a: -90, pos: "feel.lazier", neg: "feel.pointier", name: "driver.front"},
    {k: "rear", a: -30, pos: "feel.safer", neg: "feel.looser", name: "driver.rear"},
    {k: "fast", a: -150, pos: "feel.planted", neg: "feel.looser", name: "driver.fast"}];
   const rad = v => { const a = Math.abs(v); return Math.sign(v) * (a <= M ? a / M * R : R + OUT * (1 - M / a)); };
   const pt = (ax, v, r = rad(v)) => { const th = ax.a * Math.PI / 180; return [cx + r * Math.cos(th), cy + r * Math.sin(th)]; };
-  const s = sv("svg", {class: "plot", viewBox: `0 0 ${W} ${H}`, role: "img"});
+  const s = sv("svg", {viewBox: `0 0 ${W} ${H}`, role: "img"});
   const ring = r => Array.from({length: 6}, (_, i) => { const th = (i * 60 - 90) * Math.PI / 180; return `${cx + r * Math.cos(th)},${cy + r * Math.sin(th)}`; }).join(" ");
-  s.append(sv("polygon", {points: ring(R + OUT + 6), fill: css("--l2"), stroke: "none"}));
-  for (let k = step; k <= M + 1e-9; k += step) s.append(sv("polygon", {points: ring(k / M * R), fill: "none", stroke: css("--t3"), "stroke-opacity": k + step > M + 1e-9 ? .6 : .25, "stroke-dasharray": k + step > M + 1e-9 ? "4 4" : null}));
+  s.append(sv("polygon", {points: ring(R + OUT + 6), fill: C.panel2}));
+  for (let k = step; k <= M + 1e-9; k += step) { const edge = k + step > M + 1e-9; s.append(sv("polygon", {points: ring(k / M * R), fill: "none", stroke: edge ? C.ink3 : C.line, "stroke-dasharray": edge ? "4 4" : null})); }
   for (const ax of AX) {
-   const [x1, y1] = pt(ax, 0, R + OUT), [x2, y2] = pt(ax, 0, -R - OUT); s.append(sv("line", {x1, y1, x2, y2, stroke: css("--t3"), "stroke-opacity": .6}));
+   const [x1, y1] = pt(ax, 0, R + OUT), [x2, y2] = pt(ax, 0, -R - OUT); s.append(sv("line", {x1, y1, x2, y2, stroke: C.ink4}));
    for (const [v, key] of [[M, ax.pos], [-M, ax.neg]]) {
     const [x, y] = pt(ax, 0, Math.sign(v) * (R + OUT + 22)), anchor = Math.abs(x - cx) < 5 ? "middle" : x < cx ? "end" : "start", up = y < cy;
-    const tx = sv("text", {x, y: y + (up ? -4 : 12), "text-anchor": anchor, fill: css("--t1"), "font-size": 14, "font-weight": 500}, t(key));
-    const sub = sv("text", {x, y: y + (up ? 13 : 29), "text-anchor": anchor, fill: css("--t3"), "font-size": 12}, t(ax.name));
-    s.append(tx, sub);
+    s.append(sv("text", {x, y: y + (up ? -4 : 12), "text-anchor": anchor, fill: C.cream, "font-size": 14, "font-weight": 500}, t(key)), sv("text", {x, y: y + (up ? 13 : 29), "text-anchor": anchor, fill: C.ink3, "font-size": 12}, t(ax.name)));
    }
   }
-  s.append(sv("circle", {cx, cy, r: 4, fill: css("--t3")}));
+  s.append(sv("circle", {cx, cy, r: 4, fill: C.ink3}));
   c.cars.forEach((x, i) => {
    const ps = AX.map(ax => pt(ax, x[ax.k] ?? 0)), g = sv("g", {"data-tip": [carName(x.car_key), ...AX.map(ax => `${t(ax.name)}: ${say(x[ax.k], ax.neg, ax.pos)}`)].join(" · ")});
    g.append(sv("polygon", {points: ps.map(p => p.join(",")).join(" "), fill: col(i), "fill-opacity": .14, stroke: col(i), "stroke-width": 2.5, "stroke-linejoin": "round"}));
-   ps.forEach(([px, py], j) => { const v = x[AX[j].k]; if (v == null) return;
-    const far = Math.abs(v) > M; g.append(sv("circle", {cx: px, cy: py, r: 6, fill: far ? css("--l1") : col(i), stroke: far ? col(i) : css("--l1"), "stroke-width": far ? 3 : 2}));
+   ps.forEach(([px, py], j) => { const v = x[AX[j].k]; if (v == null) return; const far = Math.abs(v) > M;
+    g.append(sv("circle", {cx: px, cy: py, r: 6, fill: far ? C.panel : col(i), stroke: far ? col(i) : C.panel, "stroke-width": far ? 3 : 2}));
     if (far) { const right = px >= cx; g.append(sv("text", {x: px + (right ? 12 : -12), y: py + 4, "text-anchor": right ? "start" : "end", fill: col(i), "font-size": 12.5, "font-weight": 600}, `${fx(Math.abs(v), 2)}°`)); } });
    s.append(g);
   });
-  const mapc = el("div", {class: "mapc"}); mapc.append(s);
-  const lines = el("div", {class: "cars"});
-  c.cars.forEach((x, i) => { const l = el("div", {class: "carl", "data-tip": `${x.layout} · ${fmtStamp(x.created_at)}`}); l.innerHTML = `<span class="d" style="background:${col(i)}"></span>`; l.append(el("b", {}, carName(x.car_key)), el("span", {}, x.line));
-   for (const ax of AX) l.append(el("span", {class: "ax"}, `${t(ax.name)}: ${say(x[ax.k], ax.neg, ax.pos)}`)); lines.append(l); });
-  const wrap = el("div", {class: "drv"}); wrap.append(mapc, lines); sec.append(wrap); return sec;
+  const lines = el("div");
+  c.cars.forEach((x, i) => { const l = el("div", {class: "carl", "data-tip": `${x.layout} · ${fmtStamp(x.created_at)}`}), b = el("b"), dot = el("span", {class: "d"}); dot.style.background = col(i);
+   b.append(dot, carName(x.car_key)); l.append(b, el("span", {}, x.line)); for (const ax of AX) l.append(el("span", {class: "ax"}, `${t(ax.name)}: ${say(x[ax.k], ax.neg, ax.pos)}`)); lines.append(l); });
+  const wrap = el("div", {class: "wrap"}); wrap.append(s, lines); sec.append(wrap); return sec;
  }));
+ box.replaceChildren(grid);
 }
 
 // ---------- settings ----------
 const FOLDER = {install: "settings.f_install", telemetry: "settings.f_telemetry", settings: "settings.f_settings", database: "settings.f_database"};
 let confirmForget = null, dataStatus = "";
-async function loadSettings() { try { S.settings = await api("/api/settings"); Object.assign(UNIT, S.settings.units); setShortTracks(S.settings.short_tracks); } catch (e) { showError(e.message); return; } renderSettings(); }
+async function loadSettings() { heading("h-settings", "gear", C.ink2, t("menu.settings")); try { S.settings = await api("/api/settings"); Object.assign(UNIT, S.settings.units); setShortTracks(S.settings.short_tracks); } catch (e) { showError(e.message); return; } renderSettings(); }
 async function putSettings(body) { try { S.settings = await api("/api/settings", body); Object.assign(UNIT, S.settings.units); } catch (e) { showError(e.message); return; } renderSettings(); if (body.units) { S.proposal = null; if (S.screen === "setup") await loadProposal(); } }
-function row(label, mid, right) { const r = el("div", {class: "row"}); r.append(el("span", {class: "k"}, label), mid || el("span"), right || el("span")); return r; }
-function sec(title, ...rows) { const s = el("div", {class: "sec"}); s.append(el("h2", {}, title), ...rows); return s; }
+const row = (label, mid, right) => { const r = el("div", {class: "row"}); r.append(el("span", {class: "k"}, label), mid || el("span"), right || el("span")); return r; };
+const sec = (title, ...rows) => { const s = el("div", {class: "sec"}); s.append(el("h3", {}, title), ...rows); return s; };
+const tb = (label, warn) => el("button", {type: "button", class: "flag" + (warn ? " warn" : "")}, label);
 
 function renderSettings() {
  const st = S.settings, box = $("settings"); if (!st) return;
  const ch = st.unit_choices, langs = Object.keys(LANGS);
- const app = sec(t("settings.appearance"),
-  row(t("settings.theme"), null, pills(null, ["system", "dark", "light"], [t("settings.system"), t("settings.dark"), t("settings.light")], themePref(), v => setThemePref(v))),
-  row(t("settings.colour"), null, pills(null, SCHEMES, SCHEMES.map(s => t("scheme." + s)), schemePref(), v => setSchemePref(v))),
-  row(t("settings.language"), null, pills(null, langs, langs.map(l => LANGS[l]), LANG, async v => { try { localStorage.setItem("autosetup.lang", v); } catch (e) {} await loadStrings(); renderNav(); show(S.screen); })));
  const units = sec(t("settings.units"),
-  row(t("settings.speed"), null, pills(null, ch.speed, ch.speed, st.units.speed, v => putSettings({units: {speed: v}}))),
-  row(t("settings.temp"), null, pills(null, ch.temp, ch.temp, st.units.temp, v => putSettings({units: {temp: v}}))),
-  row(t("settings.pressure"), null, pills(null, ch.pressure, ch.pressure, st.units.pressure, v => putSettings({units: {pressure: v}}))));
+  row(t("settings.speed"), null, seg(null, ch.speed, ch.speed, st.units.speed, v => putSettings({units: {speed: v}}))),
+  row(t("settings.temp"), null, seg(null, ch.temp, ch.temp, st.units.temp, v => putSettings({units: {temp: v}}))),
+  row(t("settings.pressure"), null, seg(null, ch.pressure, ch.pressure, st.units.pressure, v => putSettings({units: {pressure: v}}))));
+ if (langs.length > 1) units.append(row(t("settings.language"), null, seg(null, langs, langs.map(l => LANGS[l]), LANG, async v => { try { localStorage.setItem("autosetup.lang", v); } catch (e) {} await loadStrings(); renderNav(); show(S.screen); })));
  const tp = st.templates || {}, target = S.proposal && S.proposal.target;
  const tpl = (key, label, preview) => { const f = el("label", {class: "field"}), i = el("input", {type: "text", value: tp[key] || tp["default_" + key], spellcheck: "false", "aria-label": label});
   i.onchange = async () => { await putSettings({templates: {[key]: i.value || tp["default_" + key]}}); S.proposal = null; if (S.screen === "setup") await loadProposal(); renderSettings(); }; f.append(i, el("span", {class: "prev"}, preview || "")); return row(label, f); };
  const files = sec(t("settings.files"), tpl("name", t("settings.name"), target && target.file), tpl("notes", t("settings.desc"), target && target.notes));
  const data = sec(t("settings.data"));
- for (const f of st.folders) { const o = el("button", {type: "button", class: "tb"}, t("settings.open")); o.disabled = !f.path; o.onclick = async () => { try { await api("/api/open-folder", {which: f.which}); } catch (e) { showError(e.message); } }; data.append(row(t(FOLDER[f.which] || f.which), el("span", {class: "path"}, f.path || "–"), o)); }
- const imp = el("button", {type: "button", class: "tb"}, t("settings.import")); imp.onclick = async () => { imp.disabled = true; try { const r = await api("/api/import", {}); dataStatus = t("settings.imported", {n: r.imported}); } catch (e) { showError(e.message); } renderSettings(); };
- const rec = el("button", {type: "button", class: "tb"}, st.recomputing ? t("settings.recomputing") : t("settings.recompute")); rec.disabled = st.recomputing;
+ for (const f of st.folders) { const o = tb(t("settings.open")); o.disabled = !f.path; o.onclick = async () => { try { await api("/api/open-folder", {which: f.which}); } catch (e) { showError(e.message); } }; data.append(row(t(FOLDER[f.which] || f.which), el("span", {class: "path", title: f.path || ""}, f.path || "–"), o)); }
+ const imp = tb(t("settings.import")); imp.onclick = async () => { imp.disabled = true; try { const r = await api("/api/import", {}); dataStatus = t("settings.imported", {n: r.imported}); } catch (e) { showError(e.message); } renderSettings(); };
+ const rec = tb(st.recomputing ? t("settings.recomputing") : t("settings.recompute")); rec.disabled = st.recomputing;
  rec.onclick = async () => { try { await api("/api/recompute", {}); } catch (e) { showError(e.message); return; } await loadSettings(); pollRecompute(); };
  const acts = el("div", {class: "acts"}); acts.append(imp, rec);
- data.append(row(t("settings.recordings"), el("span", {class: "path muted"}, st.recomputing ? t("settings.recomputing") : dataStatus || t("settings.uptodate")), acts));
+ data.append(row(t("settings.recordings"), el("span", {class: "path"}, st.recomputing ? t("settings.recomputing") : dataStatus || t("settings.uptodate")), acts));
  const prof = sec(t("settings.profile")), fps = st.fingerprints || [];
- if (!fps.length) prof.append(el("div", {class: "muted"}, t("driver.none")));
+ if (!fps.length) prof.append(el("div", {class: "empty"}, t("driver.none")));
  for (const f of fps) {
-  const info = el("span", {class: "path muted"}, `${className(f.car_class)} · ${f.layout} · ${fmtStamp(f.created_at)}`);
+  const info = el("span", {class: "path"}, `${className(f.car_class)} · ${f.layout} · ${fmtStamp(f.created_at)}`);
   if (confirmForget === f.car_key) {
-   const a2 = el("div", {class: "acts"}), no = el("button", {type: "button", class: "tb"}, t("settings.cancel")), yes = el("button", {type: "button", class: "tb warn"}, t("settings.confirmforget"));
+   const a2 = el("div", {class: "acts"}), no = tb(t("settings.cancel")), yes = tb(t("settings.confirmforget"), true);
    no.onclick = () => { confirmForget = null; renderSettings(); }; yes.onclick = async () => { confirmForget = null; try { await api("/api/forget", {car_key: f.car_key}); } catch (e) { showError(e.message); } S.proposal = null; await loadSettings(); };
    a2.append(no, yes); prof.append(row(carName(f.car_name || f.car_key), info, a2));
-  } else { const b = el("button", {type: "button", class: "tb warn"}, t("settings.forget")); b.onclick = () => { confirmForget = f.car_key; renderSettings(); }; prof.append(row(carName(f.car_name || f.car_key), info, b)); }
+  } else { const b = tb(t("settings.forget"), true); b.onclick = () => { confirmForget = f.car_key; renderSettings(); }; prof.append(row(carName(f.car_name || f.car_key), info, b)); }
  }
- box.replaceChildren(app, units, files, data, prof);
- requestAnimationFrame(refreshThumbs);
+ const grid = el("div", {class: "sets"}); grid.append(units, files, data, prof);
+ box.replaceChildren(grid);
+ requestAnimationFrame(placeSegs);
 }
 
 async function pollRecompute() { await loadSettings(); if (S.settings && S.settings.recomputing) setTimeout(pollRecompute, 1000); }
@@ -441,47 +323,48 @@ async function openAbout() {
  catch (e) { b.append(el("dd", {}, e.message)); }
  if (ipc && S.state && S.state.update) renderAboutUpdate(S.state.update); else $("about-upd").hidden = true;
 }
-// ---------- updates (desktop app only): a header pill when a release is out, details in About ----------
+
+// ---------- updates (desktop app only): a pill in the top bar when a release is out, details in About ----------
 function renderUpdate(u) {
- const b = $("upd"), show = !!(u && u.available && !u.dismissed && u.installing == null);
- b.hidden = !show; if (show) { b.textContent = t("upd.pill", {v: u.available.version}); b.onclick = openAbout; }
+ const b = $("upd"), on = !!(u && u.available && !u.dismissed && u.installing == null);
+ b.hidden = !on; if (on) { b.textContent = t("upd.pill", {v: u.available.version}); b.onclick = openAbout; }
  if (!$("about").hidden && u) renderAboutUpdate(u);
 }
 
 function renderAboutUpdate(u) {
  const box = $("about-upd"); box.hidden = false; box.replaceChildren(el("h4", {}, t("upd.title")));
  const line = s => box.append(el("p", {}, s)), acts = el("div", {class: "acts"});
- const btn = (key, cls, fn) => { const x = el("button", {type: "button", class: "tb" + (cls ? " " + cls : "")}, t(key)); x.onclick = async () => { x.disabled = true; try { await fn(); } catch (e) { line(t("upd.failed", {e: e.message})); x.disabled = false; } }; acts.append(x); };
+ const btn = (key, warn, fn) => { const x = tb(t(key), warn); x.onclick = async () => { x.disabled = true; try { await fn(); } catch (e) { line(t("upd.failed", {e: e.message})); x.disabled = false; } }; acts.append(x); };
  if (!u.enabled) { line(t("upd.off")); return; }
  if (u.installing != null) { line(t("upd.installing", {p: `${Math.round(u.installing * 100)} %`})); return; }
  if (u.available) {
   line(t("upd.new", {v: u.available.version, cur: u.current}));
-  if (u.available.notes) box.append(el("pre", {class: "notes"}, u.available.notes));
-  btn("upd.install", "warn", async () => { const poll = setInterval(refresh, 500); try { await ipc("update_install"); } finally { clearInterval(poll); } });
-  if (!u.dismissed) btn("upd.later", "", async () => renderUpdate(await ipc("update_dismiss")));
+  if (u.available.notes) box.append(el("pre", {}, u.available.notes));
+  btn("upd.install", false, async () => { const poll = setInterval(refresh, 500); try { await ipc("update_install"); } finally { clearInterval(poll); } });
+  if (!u.dismissed) btn("upd.later", false, async () => renderUpdate(await ipc("update_dismiss")));
  } else if (u.checking) line(t("upd.checking"));
  else if (u.error) line(t("upd.failed", {e: u.error}));
  else if (u.checked) line(t("upd.uptodate", {v: u.current}));
- btn("upd.check", "", async () => renderUpdate(await ipc("update_check")));
+ btn("upd.check", false, async () => renderUpdate(await ipc("update_check")));
  box.append(acts);
 }
 
 $("about-close").onclick = () => { $("about").hidden = true; };
 $("about").addEventListener("click", e => { if (e.target === $("about")) $("about").hidden = true; });
-document.addEventListener("keydown", e => { if (e.key === "F5" || (e.ctrlKey && e.key.toLowerCase() === "r")) { e.preventDefault(); location.reload(); } });
+document.addEventListener("keydown", e => {
+ if (e.key === "Escape" && !$("about").hidden) $("about").hidden = true;
+ if (e.key === "F5" || (e.ctrlKey && e.key.toLowerCase() === "r")) { e.preventDefault(); location.reload(); }
+});
 
 // ---------- start ----------
-initMap();
-initTraces();
-initAnalysisLoop();
+initLap();
 (async () => {
  await loadStrings();
- setThemePref(themePref()); setSchemePref(schemePref());
- try { const st = await api("/api/state"); S.state = st; uiStamp = st.ui; const w = st.watcher || {}; showError(w.last_error); importStamp = `${w.imported}|${w.last_import}`; if (st.live) S.live = st.live; } catch (e) { showError(e.message); }
+ try { const st = await api("/api/state"); S.state = st; uiStamp = st.ui || null; const w = st.watcher || {}; showError(w.last_error); importStamp = `${w.imported}|${w.last_import}`; if (st.live) S.live = st.live; renderUpdate(st.update); } catch (e) { showError(e.message); }
  try { S.settings = await api("/api/settings"); Object.assign(UNIT, S.settings.units); setShortTracks(S.settings.short_tracks); } catch (e) {}
  renderNav();
- if (S.live.state === "live" && S.live.session) { await openSession(S.live.session, false); show("analysis"); }
- else if (S.live.state === "live") show("analysis");
+ if (S.live.state === "live" && S.live.session) { await openSession(S.live.session, false); show("lap"); }
+ else if (S.live.state === "live") show("lap");
  else show("home");
  setInterval(refresh, 1000);
 })();
