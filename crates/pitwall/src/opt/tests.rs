@@ -778,6 +778,21 @@ fn plan_with_progress_reports_monotonic_stages_and_candidates() {
     assert!(events.last().unwrap().candidates >= p.solution.candidates);
 }
 
+#[test]
+fn why_summary_is_compact_natural_prose_without_solver_noise() {
+    let case = Case::new().slider(FeelAxis::Front, -1.0);
+    let p = case.run();
+    let why = explain(&p);
+    assert!(why.observed.len() <= 3, "observed too verbose: {:?}", why.observed);
+    assert!(why.effect.len() <= 3, "effect too verbose: {:?}", why.effect);
+    assert_eq!(why.changes.len(), p.solution.changes.len() + p.rules.len() + p.dampers.changes.len());
+    assert!(
+        why.notes.iter().all(|n| !n.contains("nearby setups") && !n.contains("damper moves")),
+        "solver rejection counts leaked into notes: {:?}",
+        why.notes
+    );
+}
+
 #[cfg(feature = "duckdb-native")]
 mod release_gate {
     use std::collections::BTreeMap;

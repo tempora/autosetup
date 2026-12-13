@@ -250,17 +250,20 @@ function renderNext(st, pr, plan) {
  if (pr && pr.error) setStatus(pr.error, true); else setStatus(S.proposalBusy ? "" : S.status);
 }
 
-// The Why? popup: the proposal in plain words, one list per section.
+// The Why? popup: short natural-language summary of the proposal.
 function whyDialog(w) {
  const scrim = el("div", {class: "scrim"}), dlg = el("div", {class: "dlg", role: "dialog", "aria-modal": "true"});
  const close = el("button", {type: "button", class: "sq", "aria-label": t("about.close"), title: t("about.close")}); close.innerHTML = '<svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>';
  const h = el("h3", {}, t("why.title")); h.append(close);
  dlg.append(h, el("p", {class: "why-head"}, w.headline || w.text || ""));
- for (const [k, lines] of [["why.observed", w.observed], ["why.changes", w.changes], ["why.effect", w.effect], ["why.notes", w.notes || w.facts]]) {
-  if (!lines || !lines.length) continue;
-  const ul = el("ul"); for (const l of lines) ul.append(el("li", {}, l));
-  dlg.append(el("h4", {}, t(k)), ul);
+ const prose = (k, lines) => { if (!lines || !lines.length) return; dlg.append(el("h4", {}, t(k)), el("p", {class: "why-p"}, lines.join(" "))); };
+ prose("why.observed", w.observed);
+ if (w.changes && w.changes.length) {
+  const ul = el("ul"); for (const l of w.changes) ul.append(el("li", {}, l));
+  dlg.append(el("h4", {}, t("why.changes")), ul);
  }
+ prose("why.effect", w.effect);
+ prose("why.notes", w.notes || w.facts);
  scrim.append(dlg); document.body.append(scrim);
  const esc = e => { const top = [...document.querySelectorAll(".scrim:not([hidden])")].at(-1); if (e.key === "Escape" && top === scrim) { e.stopPropagation(); shut(); } };
  const shut = () => { scrim.remove(); document.removeEventListener("keydown", esc, true); };

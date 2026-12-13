@@ -118,7 +118,8 @@ button, input { font: inherit; color: inherit; }
 .dlg dt { color: var(--ink3); } .dlg dd { margin: 0; }
 .dlg pre { white-space: pre-wrap; font: inherit; font-size: 13px; color: var(--ink2); background: var(--panel2); padding: 10px 12px; margin: 8px 0; }
 .dlg .acts { display: flex; gap: 8px; margin-top: 10px; }
-.dlg .why-head { color: var(--cream); font-size: 15px; }
+.dlg .why-head { color: var(--cream); font-size: 15px; line-height: 1.4; }
+.dlg .why-p { line-height: 1.5; }
 .dlg.pack-dlg { width: min(620px, calc(100vw - 48px)); }
 .pack-sub { font-size: 13px; color: var(--ink3); margin: -6px 0 12px; }
 .pack-list { display: grid; gap: 8px; }

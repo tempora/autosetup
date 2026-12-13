@@ -1,17 +1,16 @@
 /* Plain-English "Why?" summary of a Proposal for the Why? popup.
    Four short sections: what the telemetry showed, what changes and why,
-   what it should do on track, and notes (blocked moves, pace just outside
-   the band).  Degrees are understeer angle at the road wheels (+ understeer,
-   − oversteer); grip is p95 lateral G.  Settings read as their garage
-   labels when a labeller knows them (lmu::scales), else as clicks.  */
+   what it should do on track, and any active caveats or extra pace hints.
+   Settings read as their garage labels when a labeller knows them
+   (lmu::scales), else as clicks.  */
 
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
 use crate::chassis::{BalanceCell, CornerPhase, SpeedBand};
-use crate::opt::rules::Rule;
 use crate::opt::dampers::{DamperChange, DamperPlan};
+use crate::opt::rules::Rule;
 use crate::opt::solve::{Change, Gate, Outcome};
 use crate::opt::space::DimKind;
 use crate::opt::target::FeelAxis;
@@ -30,18 +29,98 @@ pub struct Why {
     pub notes: Vec<String>,
 }
 
-fn place(cell: BalanceCell) -> String {
-    let phase = match cell.phase {
-        CornerPhase::Braking => "under braking",
-        CornerPhase::Entry => "at turn-in",
-        CornerPhase::Mid => "at the apex",
-        CornerPhase::Exit => "on exit",
-    };
-    let band = match cell.band {
+fn band_word(band: SpeedBand) -> &'static str {
+    match band {
         SpeedBand::Low => "slow corners",
         SpeedBand::High => "fast corners",
+    }
+}
+
+fn join_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [a] => a.clone(),
+        [a, b] => format!("{a} and {b}"),
+        [head @ .., last] => format!("{}, and {last}", head.join(", ")),
+    }
+}
+
+fn phase_phrase(phases: &[CornerPhase]) -> String {
+    let has = |p: CornerPhase| phases.contains(&p);
+    if has(CornerPhase::Entry) && has(CornerPhase::Mid) && has(CornerPhase::Exit) {
+        return String::new();
+    }
+    let mut parts = Vec::new();
+    if has(CornerPhase::Braking) {
+        parts.push("under braking".to_string());
+    }
+    match (has(CornerPhase::Entry), has(CornerPhase::Mid)) {
+        (true, true) => parts.push("at turn-in and the apex".to_string()),
+        (true, false) => parts.push("at turn-in".to_string()),
+        (false, true) => parts.push("at the apex".to_string()),
+        (false, false) => {}
+    }
+    if has(CornerPhase::Exit) {
+        parts.push("on exit".to_string());
+    }
+    join_list(&parts)
+}
+
+// Collapses a set of balance cells into one natural location phrase.
+fn describe_cells(cells: &[BalanceCell]) -> String {
+    let phases_in = |band: SpeedBand| -> Vec<CornerPhase> {
+        let mut v = Vec::new();
+        for p in [CornerPhase::Braking, CornerPhase::Entry, CornerPhase::Mid, CornerPhase::Exit] {
+            if cells.iter().any(|c| c.band == band && c.phase == p) {
+                v.push(p);
+            }
+        }
+        v
     };
-    format!("{phase} in {band}")
+    let low = phases_in(SpeedBand::Low);
+    let high = phases_in(SpeedBand::High);
+    if !low.is_empty() && low == high {
+        let p = phase_phrase(&low);
+        return if p.is_empty() { "through most corners".into() } else { p };
+    }
+    let clause = |phases: &[CornerPhase], band: SpeedBand| -> Option<String> {
+        if phases.is_empty() {
+            return None;
+        }
+        let p = phase_phrase(phases);
+        Some(if p.is_empty() {
+            format!("in {}", band_word(band))
+        } else {
+            format!("{p} in {}", band_word(band))
+        })
+    };
+    match (clause(&low, SpeedBand::Low), clause(&high, SpeedBand::High)) {
+        (Some(a), Some(b)) if a.contains(" and ") || b.contains(" and ") => format!("{a}, and {b}"),
+        (Some(a), Some(b)) => format!("{a} and {b}"),
+        (Some(a), None) | (None, Some(a)) => a,
+        (None, None) => String::new(),
+    }
+}
+
+fn slider_requests(p: &Proposal) -> Vec<String> {
+    FeelAxis::ALL
+        .into_iter()
+        .filter_map(|axis| {
+            let v = p.target.sliders.get(axis).raw();
+            if v.abs() <= 1e-9 {
+                return None;
+            }
+            Some(match (axis, v < 0.0) {
+                (FeelAxis::Front, true) => "a pointier front",
+                (FeelAxis::Front, false) => "a calmer front",
+                (FeelAxis::Rear, true) => "a looser rear",
+                (FeelAxis::Rear, false) => "a safer rear",
+                (FeelAxis::Fast, true) => "a looser rear in fast corners",
+                (FeelAxis::Fast, false) => "a more planted rear in fast corners",
+            }
+            .to_string())
+        })
+        .collect()
 }
 
 fn balance_word(ua: Degrees) -> &'static str {
@@ -94,30 +173,44 @@ fn clicks(label: &Labeller, key: Option<&str>, from: i32, to: i32) -> String {
     format!("{} → {}", at(from), at(to))
 }
 
-// "stiffer, mainly for less understeer at turn-in in slow corners (−0.12°)".
+// "stiffer, trims apex understeer in slow corners".
 pub fn change_reason(c: &Change) -> String {
-    let mut s = direction(c.kind, c.to > c.from).to_string();
-    if let Some((cell, dua, dlat)) = c.strongest {
-        if dua.raw().abs() > NOTABLE_DEG {
-            let what = if dua.raw() < 0.0 { "less understeer" } else { "more understeer" };
-            s += &format!(", mainly for {what} {} ({:+.2}°", place(cell), dua.raw());
-            if dlat.raw().abs() > NOTABLE_G {
-                s += &format!(", {:+.3} g", dlat.raw());
-            }
-            s += ")";
-        }
+    let dir = direction(c.kind, c.to > c.from);
+    let Some((cell, dua, dlat)) = c.strongest else {
+        return dir.to_string();
+    };
+    let band = band_word(cell.band);
+    if dua.raw() < -NOTABLE_DEG {
+        let why = match cell.phase {
+            CornerPhase::Entry => format!("sharpens turn-in in {band}"),
+            CornerPhase::Mid => format!("trims apex understeer in {band}"),
+            CornerPhase::Exit => format!("frees up exit in {band}"),
+            CornerPhase::Braking => format!("helps turn-in under braking in {band}"),
+        };
+        format!("{dir}, {why}")
+    } else if dua.raw() > NOTABLE_DEG {
+        let why = match cell.phase {
+            CornerPhase::Entry => format!("calms turn-in in {band}"),
+            CornerPhase::Mid => format!("settles the apex in {band}"),
+            CornerPhase::Exit => format!("stabilises exit in {band}"),
+            CornerPhase::Braking => format!("steadies braking in {band}"),
+        };
+        format!("{dir}, {why}")
+    } else if dlat.raw() > NOTABLE_G {
+        format!("{dir}, adds grip in {band}")
+    } else {
+        dir.to_string()
     }
-    s
 }
 
 // "softer, takes the kerbs better".
 pub fn damper_reason(dp: &DamperPlan, d: &DamperChange) -> String {
     let why = if dp.exploring {
-        "learning what it does to the tyre load and kerbs"
+        "learning kerb and tyre response"
     } else if dp.kerb_change.abs() > dp.contact_change.abs() {
         "takes the kerbs better"
     } else {
-        "steadier tyre load"
+        "keeps tyre load steadier"
     };
     format!("{}, {why}", if d.to > d.from { "stiffer" } else { "softer" })
 }
@@ -141,12 +234,12 @@ pub fn rule_label(r: Rule) -> &'static str {
     }
 }
 
-fn gate_words(g: Gate) -> &'static str {
+fn guard_note(g: Gate) -> &'static str {
     match g {
-        Gate::Balance => "would move the balance further from what you want",
-        Gate::Undrivable => "would repeat a change from a stint you couldn't drive",
-        Gate::KerbStiffening => "would stiffen the car while it's unstable over kerbs",
-        Gate::Countersteer => "would add rotation where you already caught slides",
+        Gate::Balance => "Every nearby change pushed the balance away from your target.",
+        Gate::Undrivable => "Steered clear of changes from the stint you marked undrivable.",
+        Gate::KerbStiffening => "Avoided stiffening springs or anti-roll bars while kerbs are marked unstable.",
+        Gate::Countersteer => "Held back more aggressive rotation where you were already catching slides.",
     }
 }
 
@@ -156,20 +249,14 @@ pub fn explain(p: &Proposal) -> Why {
 
 pub fn explain_with(p: &Proposal, label: &Labeller) -> Why {
     let s = &p.solution;
-    let others = p.rules.len() + p.dampers.changes.len();
+    let dp = &p.dampers;
+    let others = p.rules.len() + dp.changes.len();
     let total = s.changes.len() + others;
-    let count = |n: usize| format!("{n} setting change{}", if n == 1 { "" } else { "s" });
-    let mut why = Why {
-        headline: match (s.outcome, others) {
-            (Outcome::Changed, _) => format!("{} for this car.", count(total)),
-            (Outcome::AlreadyBest, 0) => "Nothing to change: every nearby setup is predicted slower or further from your balance.".into(),
-            (Outcome::AllRejected, 0) => "No mechanical change was possible: every nearby setup was blocked (see notes).".into(),
-            (Outcome::AlreadyBest, n) => format!("{}; the balance settings stay, since every nearby setup is predicted slower or further from your balance.", count(n)),
-            (Outcome::AllRejected, n) => format!("{}; every nearby balance change was blocked (see notes).", count(n)),
-        },
-        ..Why::default()
-    };
+    let count = |n: usize| format!("{n} change{}", if n == 1 { "" } else { "s" });
 
+    let mut us_cells = Vec::new();
+    let mut os_cells = Vec::new();
+    let mut slide_cells = Vec::new();
     for pred in &s.base.cells {
         let word = match pred.target {
             Some(t) => {
@@ -184,37 +271,88 @@ pub fn explain_with(p: &Proposal, label: &Labeller) -> Why {
             }
             None => balance_word(pred.measured_ua),
         };
-        let line = format!(
-            "{}: {} ({:+.2}°), {:.2} g",
-            capitalise(&place(pred.cell)),
-            word,
-            pred.measured_ua.raw(),
-            pred.measured_lat.raw()
-        );
-        why.observed.push(line);
+        if word == "understeer" {
+            us_cells.push(pred.cell);
+        } else if word == "oversteer" {
+            os_cells.push(pred.cell);
+        }
         if pred.countersteer_s > crate::opt::solve::COUNTERSTEER_S_PER_PASS {
-            why.observed.push(format!("You caught slides {} ({:.2} s per corner).", place(pred.cell), pred.countersteer_s));
+            slide_cells.push(pred.cell);
         }
     }
-    for axis in FeelAxis::ALL {
-        let v = p.target.sliders.get(axis).raw();
-        if v.abs() > 1e-9 {
-            let (neg, pos) = axis.ends();
-            why.observed.push(format!("You asked for {} ({:+.2}°).", if v < 0.0 { neg } else { pos }, v));
+    let requests = slider_requests(p);
+
+    let mut more_rot = Vec::new();
+    let mut more_stab = Vec::new();
+    let mut peak_dv = 0.0_f64;
+    for after in &s.chosen.cells {
+        let dua = (after.predicted_ua - after.measured_ua).raw();
+        if dua < -NOTABLE_DEG {
+            more_rot.push(after.cell);
+        } else if dua > NOTABLE_DEG {
+            more_stab.push(after.cell);
+        }
+        if after.cell.phase != CornerPhase::Braking && after.measured_lat.raw() > 0.0 {
+            let dv = after.v_min.to_kmh() * ((after.predicted_lat / after.measured_lat).max(0.0).sqrt() - 1.0);
+            if dv > peak_dv {
+                peak_dv = dv;
+            }
         }
     }
 
-    let dp = &p.dampers;
+    let headline = match (s.outcome, others) {
+        (Outcome::Changed, _) => {
+            let goal = if !requests.is_empty() {
+                format!("for {}", join_list(&requests))
+            } else if !more_rot.is_empty() && more_stab.is_empty() {
+                "to trim understeer and find pace".into()
+            } else if !more_stab.is_empty() && more_rot.is_empty() {
+                "to settle the rear and build confidence".into()
+            } else if !more_rot.is_empty() && !more_stab.is_empty() {
+                "to tidy up the balance across corner phases".into()
+            } else {
+                "for extra pace while keeping your balance".into()
+            };
+            format!("{} {goal}.", count(total))
+        }
+        (Outcome::AlreadyBest, 0) => "Your setup is already in the sweet spot; nothing nearby looks faster or closer to your target.".into(),
+        (Outcome::AllRejected, 0) => "No balance change was possible because every nearby move was blocked.".into(),
+        (Outcome::AlreadyBest, n) => format!("Balance looks right already, with {} for tyres, aero, or dampers.", count(n)),
+        (Outcome::AllRejected, n) => format!("{} suggested, while every nearby balance move was blocked.", count(n)),
+    };
+
+    let mut why = Why { headline, ..Why::default() };
+
+    if !us_cells.is_empty() && !os_cells.is_empty() {
+        why.observed.push(format!(
+            "The car pushed {} and got loose {}.",
+            describe_cells(&us_cells),
+            describe_cells(&os_cells)
+        ));
+    } else if !us_cells.is_empty() {
+        why.observed.push(format!("The car pushed {}.", describe_cells(&us_cells)));
+    } else if !os_cells.is_empty() {
+        why.observed.push(format!("The rear got loose {}.", describe_cells(&os_cells)));
+    } else if !s.base.cells.is_empty() {
+        why.observed.push("Balance was already on target across the lap.".into());
+    }
+    if !slide_cells.is_empty() {
+        why.observed.push(format!("You had to catch slides {}.", describe_cells(&slide_cells)));
+    }
+    if !requests.is_empty() {
+        why.observed.push(format!("You asked for {}.", join_list(&requests)));
+    }
+
     why.changes = s
         .changes
         .iter()
-        .map(|c| format!("{}: {} ({})", capitalise(c.kind.label()), clicks(label, c.kind.keys().first().copied(), c.from, c.to), change_reason(c)))
+        .map(|c| format!("{} {} ({})", capitalise(c.kind.label()), clicks(label, c.kind.keys().first().copied(), c.from, c.to), change_reason(c)))
         .chain(p.rules.iter().map(|r| {
-            format!("{}: {} ({})", rule_label(r.rule), clicks(label, r.keys.first().map(String::as_str), r.from, r.to), r.reason)
+            format!("{} {} ({})", rule_label(r.rule), clicks(label, r.keys.first().map(String::as_str), r.from, r.to), r.reason)
         }))
         .chain(dp.changes.iter().map(|d| {
             format!(
-                "{}: {} ({})",
+                "{} {} ({})",
                 capitalise(&d.setting.label()),
                 clicks(label, d.keys.first().map(String::as_str), d.from, d.to),
                 damper_reason(dp, d)
@@ -222,82 +360,75 @@ pub fn explain_with(p: &Proposal, label: &Labeller) -> Why {
         }))
         .collect();
 
-    for after in &s.chosen.cells {
-        let dua = after.predicted_ua - after.measured_ua;
-        let dlat = after.predicted_lat - after.measured_lat;
-        if dua.raw().abs() > NOTABLE_DEG || dlat.raw().abs() > NOTABLE_G {
-            let mut line = format!(
-                "{}: {:.2}° {} understeer",
-                capitalise(&place(after.cell)),
-                dua.raw().abs(),
-                if dua.raw() < 0.0 { "less" } else { "more" }
-            );
-            // Same line through the corner: v scales with the square root of grip.
-            if after.cell.phase != CornerPhase::Braking && after.measured_lat.raw() > 0.0 {
-                let dv = after.v_min.to_kmh() * ((after.predicted_lat / after.measured_lat).max(0.0).sqrt() - 1.0);
-                line += &format!(", {dv:+.1} km/h");
-            }
-            why.effect.push(line);
-        }
+    let speed_tail = if peak_dv >= 0.4 {
+        format!(", carrying up to +{peak_dv:.1} km/h more corner speed")
+    } else {
+        String::new()
+    };
+    if !more_rot.is_empty() && !more_stab.is_empty() {
+        why.effect.push(format!(
+            "Sharper rotation {} and more stability {}{speed_tail}.",
+            describe_cells(&more_rot),
+            describe_cells(&more_stab)
+        ));
+    } else if !more_rot.is_empty() {
+        why.effect.push(format!("Less understeer {}{speed_tail}.", describe_cells(&more_rot)));
+    } else if !more_stab.is_empty() {
+        why.effect.push(format!("More stability {}{speed_tail}.", describe_cells(&more_stab)));
+    } else if peak_dv >= 0.4 {
+        why.effect.push(format!("Up to +{peak_dv:.1} km/h more corner speed with the same balance."));
     }
     if let Some(dv) = s.chosen.v_max_delta_kmh {
         if dv.abs() >= 0.3 {
-            why.effect.push(format!("Top speed: {dv:+.1} km/h."));
+            why.effect.push(format!("Top speed: {dv:+.1} km/h on the straights."));
         }
     }
     // Predicted time only: pace also carries the solver's per-move costs.
     let saved = s.chosen.time_saved;
     if saved.abs() >= 5e-4 {
         let word = if saved > 0.0 { "faster" } else { "slower" };
-        why.effect.push(format!("Overall: about {:.1} % {word} (corners + straights).", 100.0 * saved.abs()));
+        why.effect.push(format!("Overall: roughly {:.1}% {word} across corners and straights.", 100.0 * saved.abs()));
     }
 
     let v = p.verification;
     if !v.balance || !v.grip {
         let what = match (v.balance, v.grip) {
-            (false, false) => "balance or grip",
+            (false, false) => "balance and grip",
             (false, true) => "balance",
             _ => "grip",
         };
         why.notes.push(if v.pairs == 0 {
-            format!("The car model is not calibrated for this class yet: its {what} predictions are untested.")
+            "This class isn't calibrated from your stints yet, so treat these moves as a starting point.".into()
         } else {
-            format!(
-                "On your {} stint pairs the car model predicted {what} changes no better than assuming nothing changes: treat these as educated guesses.",
-                v.pairs
-            )
+            format!("Predictions for this car's {what} are still rough from {} stint pairs, so treat them as a guide.", v.pairs)
         });
     }
-    for (gate, n) in &s.rejected {
-        why.notes.push(format!("{n} of {} nearby setups {}.", s.candidates, gate_words(*gate)));
-    }
-    for (n, words) in [
-        (dp.rejected_kerb, "would make a kerb number worse"),
-        (dp.rejected_balance, "would move the balance further from what you want"),
-        (dp.rejected_unstable, "would stiffen a fast damper while the car is unstable over kerbs"),
-    ] {
-        if n > 0 {
-            why.notes.push(format!("{n} of {} damper moves {words}.", dp.candidates));
+    for gate in s.rejected.keys().copied() {
+        if gate == Gate::Balance && s.outcome != Outcome::AllRejected {
+            continue;
         }
+        why.notes.push(guard_note(gate).into());
     }
     if !dp.changes.is_empty() && dp.stints < 3 {
         why.notes.push(format!(
-            "Damper effects are learned from your stints of this car and track; only {} so far, so the damper moves lean on general rules.",
+            "Damper moves lean on general rules until you have 3 stints here ({} so far).",
             dp.stints
         ));
     }
     if let Some(h) = &s.hint {
         let moves: Vec<String> = h.changes.iter().map(|c| move_words(c.kind, c.to > c.from)).collect();
-        let away: Vec<String> = h
-            .leaves_band
-            .iter()
-            .map(|(cell, d)| format!("{} {}", if d.raw() < 0.0 { "looser" } else { "lazier" }, place(*cell)))
-            .collect();
+        let looser: Vec<BalanceCell> = h.leaves_band.iter().filter(|(_, d)| d.raw() < 0.0).map(|(c, _)| *c).collect();
+        let lazier: Vec<BalanceCell> = h.leaves_band.iter().filter(|(_, d)| d.raw() >= 0.0).map(|(c, _)| *c).collect();
+        let feel = match (!looser.is_empty(), !lazier.is_empty()) {
+            (true, true) => format!("looser {} and lazier {}", describe_cells(&looser), describe_cells(&lazier)),
+            (true, false) => format!("looser {}", describe_cells(&looser)),
+            (false, true) => format!("lazier {}", describe_cells(&lazier)),
+            (false, false) => "outside your usual balance".into(),
+        };
         why.notes.push(format!(
-            "More pace is available just outside your balance: {} would cut a further {:.1} % of cornering time, but the car would feel {}.",
-            moves.join(" and "),
+            "There's roughly {:.1}% more pace available with {}, though the car would feel {feel}.",
             100.0 * h.extra_time,
-            away.join(", ")
+            join_list(&moves)
         ));
     }
     why
