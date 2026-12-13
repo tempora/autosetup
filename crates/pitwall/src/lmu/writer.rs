@@ -9,7 +9,9 @@
    changed one takes the label its car's scale has seen at the new index,
    and none when it has only been interpolated (the game ignores it).  The
    file goes next to the template, under the lowest free revision of its
-   name, and never replaces an existing file.  */
+   name, and never replaces an existing file.  `bytes_hash` is the content
+   hash of what was written, so later cleanup can tell a file still as
+   written from one edited in the garage.  */
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -20,7 +22,7 @@ use crate::lmu::scales::CarScales;
 use crate::lmu::svm::{best_match, SvmError, SvmFile};
 use crate::lmu::templates::{file_safe, render};
 use crate::lmu::svm::next_free_name;
-use crate::setup::CarSetup;
+use crate::setup::{fnv1a64_hex, CarSetup};
 
 pub const MIN_TEMPLATE_SCORE: f64 = 0.5;
 
@@ -42,6 +44,7 @@ pub struct Written {
     pub changes: Vec<(String, i32, i32)>,
     // Proposed settings the template has no line for.
     pub missing: Vec<String>,
+    pub bytes_hash: String,
 }
 
 // The template with `proposed`'s values and the garage notes applied.
@@ -70,7 +73,7 @@ pub fn compose(
 }
 
 /* Writes `proposed` next to the best-matching saved setup.  `name` is a
-   templates::NAME-style template; `{n}` takes the first free revision.  */
+   templates::WORK_NAME-style template; `{n}` takes the first free revision.  */
 pub fn write_proposal(
     saved: &[SvmFile],
     driven: &CarSetup,
@@ -89,5 +92,5 @@ pub fn write_proposal(
         file_safe(&render(name, &f))
     });
     let path = svm.write_new(&path)?;
-    Ok(Written { path, template: template.path.clone(), changes, missing })
+    Ok(Written { path, template: template.path.clone(), changes, missing, bytes_hash: fnv1a64_hex(&svm.bytes()) })
 }

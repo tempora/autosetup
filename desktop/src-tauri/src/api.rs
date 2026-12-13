@@ -11,7 +11,7 @@ use pitwall::chassis::CarClass;
 use pitwall::lmu::builds::format_recording_time;
 use pitwall::lmu::scales::{model_of, CarScales};
 use pitwall::lmu::svm::{best_match, next_free_name, SvmFile};
-use pitwall::lmu::templates::{car_name, feel_text, file_safe, lap_text, render, short_track, short_tracks, NAME, NOTES};
+use pitwall::lmu::templates::{car_name, feel_text, file_safe, lap_text, render, short_track, short_tracks, NOTES, WORK_NAME};
 use pitwall::lmu::writer::{write_proposal, WriteError, MIN_TEMPLATE_SCORE};
 use pitwall::metrics::METRICS_VERSION;
 use pitwall::opt::solve::Toggles;
@@ -21,7 +21,7 @@ use pitwall::screens::history::{facts, lap_rows, session_stints, sessions, Sessi
 use pitwall::screens::setup::{histograms, proposal, KerbFilter, ProposalPayload};
 use pitwall::setup::CarSetup;
 use pitwall::screens::trackmap::track_map;
-use pitwall::store::{Rating, Store, StoredStint};
+use pitwall::store::{Rating, SetupRole, Store, StoredStint};
 use pitwall::units::Degrees;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -355,7 +355,7 @@ fn settings(app: &App) -> Reply {
         "fingerprints": fps,
         "recomputing": st.recomputing,
         "recomputed": st.recomputed,
-        "templates": {"name": templates.get("name"), "notes": templates.get("notes"), "default_name": NAME, "default_notes": NOTES},
+        "templates": {"name": templates.get("name"), "notes": templates.get("notes"), "default_name": WORK_NAME, "default_notes": NOTES},
     }))
 }
 
@@ -423,7 +423,7 @@ fn draft(store: &Store, saved: &[SvmFile], p: &ProposalPayload, stint: i64) -> R
         ])
     };
     let templates: HashMap<String, String> = store.setting("templates").map_err(err)?.unwrap_or_default();
-    let name = templates.get("name").map_or(NAME, String::as_str).to_string();
+    let name = templates.get("name").map_or(WORK_NAME, String::as_str).to_string();
     let notes = render(templates.get("notes").map_or(NOTES, String::as_str), &fields(false));
     let file_fields = fields(true);
     let file = match template.and_then(|f| f.path.as_ref()).and_then(|p| p.parent()) {
@@ -452,7 +452,7 @@ fn write(app: &App, stint: i64, signature: &str) -> Reply {
     let d = draft(&store, &saved, &p, stint)?;
     d.file.as_ref().map_err(String::clone)?;
     let written = write_proposal(&saved, &d.base.meta.setup, &d.proposed, &d.scales, &d.name, &d.file_fields, &d.notes).map_err(err)?;
-    store.record_written(&d.base, &written, &d.proposed).map_err(err)?;
+    store.record_written(&d.base, &written, &d.proposed, SetupRole::Working).map_err(err)?;
     Ok(json!({
         "file": written.path.file_name().map(|n| n.to_string_lossy().into_owned()),
         "folder": written.path.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()),

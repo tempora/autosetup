@@ -6,7 +6,8 @@
 
 use std::collections::HashMap;
 
-pub const NAME: &str = "{track} {car} {date} {n}";
+// A leading underscore pins working setups to the top of LMU's garage list.
+pub const WORK_NAME: &str = "_work {track} {car} {n}";
 pub const NOTES: &str = "From stint {stint} ({lap}), {feel}. {changes}";
 
 const MODELS: &[(&str, &str)] = &[

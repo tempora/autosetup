@@ -20,7 +20,13 @@
    plan_for assembles the planner's input for a stint from the store.  A
    stint without a flying lap is asked about: unless the driver said it was
    fine, the proposal is built from the latest earlier stint of the car and
-   layout with one, and does not repeat the short stint's moves.  */
+   layout with one, and does not repeat the short stint's moves.
+   Written setups carry their role (a working stepping stone or a final
+   export) and the content hash of the bytes written.  Only working files are
+   ever pruned, and only while their bytes still match that hash: a file
+   edited in the garage, or written before hashes were kept, is reported and
+   left unless the driver forces it.  A working file already gone is marked
+   pruned.  */
 
 pub mod watch;
 
@@ -47,7 +53,7 @@ use crate::opt::solve::{AeroTrim, DriverFlags, Toggles};
 use crate::opt::target::Sliders;
 use crate::opt::{plan, PlanInput, Proposal};
 use crate::physics::calibration::model_for_car;
-use crate::setup::CarSetup;
+use crate::setup::{fnv1a64_hex, CarSetup};
 use crate::telemetry::duckdb::DuckDbRecording;
 use crate::telemetry::{SessionMeta, TelemetryError, TelemetrySource};
 
@@ -140,8 +146,14 @@ create table if not exists proposals (
     path            varchar not null,
     changes         varchar not null,   -- [(key, from, to)] JSON
     setup           varchar not null,   -- the written CarSetup JSON
-    written_at      bigint not null
+    written_at      bigint not null,
+    role            varchar default 'working',  -- SetupRole
+    bytes_hash      varchar,            -- fnv1a64_hex of the bytes written
+    pruned_at       bigint              -- when the file was deleted or found gone
 );
+alter table proposals add column if not exists role varchar default 'working';
+alter table proposals add column if not exists bytes_hash varchar;
+alter table proposals add column if not exists pruned_at bigint;
 create table if not exists track_maps (
     layout          varchar primary key,
     file_name       varchar not null,
@@ -264,6 +276,41 @@ pub struct WrittenSetup {
     pub changes: Vec<(String, i32, i32)>,
     pub setup_json: String,
     pub written_at: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SetupRole {
+    // A stepping stone written between stints.
+    Working,
+    // An exported setup to keep.
+    Final,
+}
+
+impl SetupRole {
+    const fn key(self) -> &'static str {
+        match self {
+            Self::Working => "working",
+            Self::Final => "final",
+        }
+    }
+}
+
+// A working setup that may be deleted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PruneCandidate {
+    pub id: i64,
+    pub path: PathBuf,
+    pub written_at: i64,
+    // Its bytes differ from what was written (edited in the garage), or no hash was kept.
+    pub modified_in_garage: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct PruneReport {
+    pub pruned: Vec<PathBuf>,
+    // Modified since written and not forced.
+    pub skipped: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -660,10 +707,10 @@ impl Store {
 
     // -- written setups ------------------------------------------------------
 
-    pub fn record_written(&self, stint: &StoredStint, written: &Written, setup: &CarSetup) -> Result<i64, StoreError> {
+    pub fn record_written(&self, stint: &StoredStint, written: &Written, setup: &CarSetup, role: SetupRole) -> Result<i64, StoreError> {
         Ok(self.conn.query_row(
-            "insert into proposals (file_name, signature, layout, path, changes, setup, written_at)
-             values (?, ?, ?, ?, ?, ?, ?) returning id",
+            "insert into proposals (file_name, signature, layout, path, changes, setup, written_at, role, bytes_hash)
+             values (?, ?, ?, ?, ?, ?, ?, ?, ?) returning id",
             params![
                 stint.file_name,
                 stint.signature,
@@ -671,7 +718,9 @@ impl Store {
                 written.path.to_string_lossy(),
                 serde_json::to_string(&written.changes)?,
                 serde_json::to_string(setup)?,
-                now()
+                now(),
+                role.key(),
+                written.bytes_hash,
             ],
             |r| r.get(0),
         )?)
@@ -688,6 +737,52 @@ impl Store {
             Ok(WrittenSetup { id, file_name, path: PathBuf::from(path), changes: serde_json::from_str(&changes)?, setup_json, written_at })
         })
         .collect()
+    }
+
+    /* Unpruned working setups of a car and layout (every one for None),
+       oldest first.  One already gone from disk is marked pruned instead.  */
+    pub fn prune_candidates(&self, scope: Option<(&str, &str)>) -> Result<Vec<PruneCandidate>, StoreError> {
+        let (filter, args): (&str, Vec<&str>) = match scope {
+            Some((signature, layout)) => (" and signature = ? and layout = ?", vec![signature, layout]),
+            None => ("", Vec::new()),
+        };
+        let mut stmt = self.conn.prepare(&format!(
+            "select id, path, written_at, bytes_hash from proposals where role = 'working' and pruned_at is null{filter} order by id"
+        ))?;
+        let rows: Vec<(i64, String, i64, Option<String>)> =
+            stmt.query_map(::duckdb::params_from_iter(args), |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?;
+        let mut out = Vec::new();
+        for (id, path, written_at, hash) in rows {
+            let path = PathBuf::from(path);
+            match std::fs::read(&path) {
+                Ok(bytes) => out.push(PruneCandidate { id, written_at, modified_in_garage: hash.as_deref() != Some(&fnv1a64_hex(&bytes)), path }),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => self.mark_pruned(id)?,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(out)
+    }
+
+    /* Deletes the working setups `ids` that still hold the bytes written;
+       one modified since is deleted only when also in `force`.  An id that
+       is not an unpruned working setup is ignored.  */
+    pub fn prune(&self, ids: &[i64], force: &[i64]) -> Result<PruneReport, StoreError> {
+        let mut report = PruneReport::default();
+        for c in self.prune_candidates(None)?.into_iter().filter(|c| ids.contains(&c.id)) {
+            if c.modified_in_garage && !force.contains(&c.id) {
+                report.skipped.push(c.path);
+                continue;
+            }
+            std::fs::remove_file(&c.path)?;
+            self.mark_pruned(c.id)?;
+            report.pruned.push(c.path);
+        }
+        Ok(report)
+    }
+
+    fn mark_pruned(&self, id: i64) -> Result<(), StoreError> {
+        self.conn.execute("update proposals set pruned_at = ? where id = ?", params![now(), id])?;
+        Ok(())
     }
 
     // -- track maps ----------------------------------------------------------

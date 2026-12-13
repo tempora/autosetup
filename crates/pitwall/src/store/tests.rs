@@ -347,3 +347,49 @@ mod local {
         assert_eq!((fine.base.file_name.as_str(), fine.undone.is_none()), (short.file_name.as_str(), true));
     }
 }
+
+/* Working-file cleanup in a Settings track folder holding a saved setup of
+   the driver's, three working files (one edited after writing, one already
+   deleted) and a final export: only the untouched working file is deleted,
+   the edited one only when forced, and nothing else is ever listed.  */
+#[test]
+fn cleanup_deletes_only_untouched_working_setups() {
+    use crate::lmu::writer::Written;
+    use crate::setup::{fnv1a64_hex, CarSetup};
+    use crate::store::SetupRole;
+    let tmp = TempDir::new("prune");
+    let path = tmp.telemetry().join(NAME);
+    write_recording(&path, 1.25);
+    let store = tmp.store();
+    let stint = store.import(&path).unwrap();
+    let track = tmp.0.join("Settings").join("Slalom");
+    std::fs::create_dir_all(&track).unwrap();
+    let own = track.join("my setup.svm");
+    std::fs::write(&own, b"[GENERAL]\r\nNotes=\"mine\"\r\n").unwrap();
+    let write = |name: &str, role: SetupRole| {
+        let p = track.join(name);
+        let bytes = format!("[GENERAL]\r\nNotes=\"{name}\"\r\n").into_bytes();
+        std::fs::write(&p, &bytes).unwrap();
+        let w = Written { path: p.clone(), template: Some(own.clone()), changes: Vec::new(), missing: Vec::new(), bytes_hash: fnv1a64_hex(&bytes) };
+        (store.record_written(&stint, &w, &CarSetup::default(), role).unwrap(), p)
+    };
+    let (untouched, p_untouched) = write("_work Slalom 1.svm", SetupRole::Working);
+    let (edited, p_edited) = write("_work Slalom 2.svm", SetupRole::Working);
+    let (gone, p_gone) = write("_work Slalom 3.svm", SetupRole::Working);
+    let (fin, p_final) = write("Slalom Race.svm", SetupRole::Final);
+    std::fs::write(&p_edited, b"[GENERAL]\r\nNotes=\"tweaked in the garage\"\r\n").unwrap();
+    std::fs::remove_file(&p_gone).unwrap();
+
+    let c = store.prune_candidates(Some((&stint.signature, &stint.meta.layout))).unwrap();
+    assert_eq!(c.iter().map(|c| (c.id, c.modified_in_garage)).collect::<Vec<_>>(), [(untouched, false), (edited, true)]);
+    assert!(store.prune_candidates(Some(("other car", &stint.meta.layout))).unwrap().is_empty());
+
+    let r = store.prune(&[untouched, edited, gone, fin], &[]).unwrap();
+    assert_eq!((r.pruned, r.skipped), (vec![p_untouched.clone()], vec![p_edited.clone()]));
+    assert!(!p_untouched.exists() && p_edited.exists() && p_final.exists() && own.exists());
+
+    let r = store.prune(&[edited], &[edited]).unwrap();
+    assert_eq!(r.pruned, [p_edited.clone()]);
+    assert!(!p_edited.exists() && p_final.exists() && own.exists());
+    assert!(store.prune_candidates(None).unwrap().is_empty());
+}

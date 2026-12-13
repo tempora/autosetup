@@ -10,7 +10,7 @@ use crate::lmu::builds::{parse_manifest, recording_time, BuildHistory, GameBuild
 use crate::lmu::paths::library_folders;
 use crate::lmu::scales::{label_number, model_of, CarScales, Label};
 use crate::lmu::svm::{match_score, SvmFile};
-use crate::lmu::templates::{feel_text, file_safe, lap_text, render, NAME};
+use crate::lmu::templates::{feel_text, file_safe, lap_text, render, WORK_NAME};
 use crate::lmu::tracks::guess_folder;
 use crate::lmu::writer::{compose, write_proposal, WriteError};
 use crate::setup::CarSetup;
@@ -100,7 +100,7 @@ fn writing_never_replaces_a_file() {
 fn templates_drop_empty_fields_with_their_separator() {
     let fields: HashMap<&str, String> =
         [("track", "Monza".to_string()), ("car", String::new()), ("date", "2026-11-25".to_string()), ("n", "3".to_string())].into();
-    assert_eq!(render(NAME, &fields), "Monza 2026-11-25 3");
+    assert_eq!(render("{track} {car} {date} {n}", &fields), "Monza 2026-11-25 3");
     let lead: HashMap<&str, String> = [("track", String::new()), ("car", "BMW M4".to_string())].into();
     assert_eq!(render("{track} - {car} {unknown}", &lead), "BMW M4 {unknown}");
     assert_eq!(file_safe(" a:b/c?. "), "a-b-c-");
@@ -149,7 +149,7 @@ fn proposals_land_next_to_the_matching_template_under_a_free_name() {
     assert_eq!(std::fs::read(&template_path).unwrap(), sample_bytes(), "the template is untouched");
 
     let other = setup(&[("VM_FRONT_ANTISWAY", 11, 9, "P9"), ("VM_REAR_ANTISWAY", 11, 9, "P9")]);
-    assert!(matches!(write_proposal(&saved, &other, &other, &CarScales::default(), NAME, &fields, ""), Err(WriteError::NoTemplate)));
+    assert!(matches!(write_proposal(&saved, &other, &other, &CarScales::default(), WORK_NAME, &fields, ""), Err(WriteError::NoTemplate)));
     assert!(match_score(&other, &saved[0]) < 0.5);
     let _ = std::fs::remove_dir_all(dir.parent().unwrap());
 }

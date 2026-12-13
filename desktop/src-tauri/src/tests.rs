@@ -132,6 +132,9 @@ fn every_route_answers_on_real_recordings() {
         println!("wrote {}", written.display());
         assert!(written.starts_with(paths.settings()) && written.is_file(), "{}", written.display());
         assert!(written.file_name().unwrap().to_string_lossy().contains(" test "));
+        // Recorded as a working setup whose bytes on disk are still the ones written.
+        let working = app.store().prune_candidates(None).unwrap();
+        assert!(working.iter().any(|c| c.path == written && !c.modified_in_garage), "{working:?}");
     }
     assert!(call(&app, "/api/nothing", None).is_err());
     drop(app);

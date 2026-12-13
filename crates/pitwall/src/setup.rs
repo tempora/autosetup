@@ -78,10 +78,7 @@ impl CarSetup {
             .map(|(k, p)| format!("{k}:{}:{}", p.min, p.max_exclusive))
             .collect();
         parts.sort();
-        let hash = parts.join("|").bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
-            (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
-        });
-        format!("{hash:016x}")
+        fnv1a64_hex(parts.join("|").as_bytes())
     }
 
     // Sets a parameter's index, clamped to its selectable range; false if absent.
@@ -162,6 +159,12 @@ impl CarSetup {
             },
         }
     }
+}
+
+// FNV-1a 64 of `bytes` as 16 hex digits.
+pub fn fnv1a64_hex(bytes: &[u8]) -> String {
+    let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3));
+    format!("{hash:016x}")
 }
 
 fn default_half() -> f64 {
