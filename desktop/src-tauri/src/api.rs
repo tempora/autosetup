@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use pitwall::chassis::CarClass;
 use pitwall::lmu::builds::format_recording_time;
@@ -15,11 +16,11 @@ use pitwall::lmu::templates::{car_name, feel_text, lap_text, render, short_track
 use pitwall::lmu::writer::{revision_name, slot_name, write_proposal, write_proposal_named, write_proposal_replace, WriteError, MIN_TEMPLATE_SCORE};
 use pitwall::metrics::METRICS_VERSION;
 use pitwall::opt::pack::Trim;
-use pitwall::opt::solve::Toggles;
+use pitwall::opt::solve::{SearchStage, Toggles};
 use pitwall::opt::target::{FeelAxis, Sliders, RANGE_STEPS};
 use pitwall::screens::driver::profile;
 use pitwall::screens::history::{lap_rows, session_stints};
-use pitwall::screens::setup::{histograms, pack_with, proposal_with, target_view, ChangeRow, KerbFilter, ProposalPayload};
+use pitwall::screens::setup::{histograms, pack_with, proposal_with, proposal_with_progress, target_view, ChangeRow, KerbFilter, ProposalPayload};
 use pitwall::screens::trackmap::track_map;
 use pitwall::store::{PruneCandidate, Rating, SetupRole, Store, StoredStint};
 use pitwall::units::Degrees;
@@ -78,7 +79,23 @@ fn field<T: serde::de::DeserializeOwned>(body: &Value, k: &str) -> Result<T, Str
     serde_json::from_value(body.get(k).cloned().ok_or_else(|| format!("bad request: missing {k}"))?).map_err(|e| format!("bad request: {k}: {e}"))
 }
 
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct ProgressEvent {
+    pub stint: i64,
+    pub stage: SearchStage,
+    pub step: usize,
+    pub max_steps: usize,
+    pub candidates: usize,
+    pub fraction: f64,
+    pub elapsed_ms: u64,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn call(app: &Arc<App>, path: &str, body: Option<Value>) -> Reply {
+    call_with_progress(app, path, body, &|_| {})
+}
+
+pub fn call_with_progress(app: &Arc<App>, path: &str, body: Option<Value>, on_progress: &dyn Fn(ProgressEvent)) -> Reply {
     let (route, q) = path.split_once('?').unwrap_or((path, ""));
     let q = Query::parse(q);
     match (route, body) {
@@ -107,9 +124,31 @@ pub fn call(app: &Arc<App>, path: &str, body: Option<Value>) -> Reply {
         }
         ("/api/lap", None) => lap(app, q.need("stint")?, q.need("seq")?),
         ("/api/proposal", None) => {
-            let ((stamp, saved), stint) = (app.saved_setups_stamped(), q.need("stint")?);
+            let t0 = Instant::now();
+            let stint: i64 = q.need("stint")?;
+            on_progress(ProgressEvent {
+                stint,
+                stage: SearchStage::Loading,
+                step: 0,
+                max_steps: 0,
+                candidates: 0,
+                fraction: 0.05,
+                elapsed_ms: 0,
+            });
+            let (stamp, saved) = app.saved_setups_stamped();
             let store = app.store();
-            let p = proposal_with(&store, stint, Toggles::default(), |sig| app.scales_of(&store, sig, &saved, stamp))
+            let mut emit = |ev: pitwall::opt::solve::SearchProgress| {
+                on_progress(ProgressEvent {
+                    stint,
+                    stage: ev.stage,
+                    step: ev.step,
+                    max_steps: ev.max_steps,
+                    candidates: ev.candidates,
+                    fraction: ev.fraction,
+                    elapsed_ms: t0.elapsed().as_millis() as u64,
+                });
+            };
+            let p = proposal_with_progress(&store, stint, Toggles::default(), |sig| app.scales_of(&store, sig, &saved, stamp), &mut emit)
                 .map_err(err)?
                 .ok_or("no proposal for this stint")?;
             let mut out = to_json(&p)?;
@@ -121,6 +160,7 @@ pub fn call(app: &Arc<App>, path: &str, body: Option<Value>) -> Reply {
                     Err(why) => out["error"] = json!(why),
                 }
             }
+            out["search_ms"] = json!(t0.elapsed().as_millis() as u64);
             Ok(out)
         }
         ("/api/histograms", None) => {

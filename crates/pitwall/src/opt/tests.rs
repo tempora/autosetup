@@ -747,6 +747,37 @@ fn fast_space_mechanical_matches_full_apply_with_fixed_rules() {
     }
 }
 
+#[test]
+fn plan_with_progress_reports_monotonic_stages_and_candidates() {
+    let case = Case::new();
+    let model = QssModel::new(VehicleParams::for_class(case.class));
+    let mut events = Vec::new();
+    let p = crate::opt::plan_with_progress(
+        &model,
+        &PlanInput {
+            class: case.class,
+            setup: &case.setup,
+            cells: &case.cells,
+            summary: &case.summary,
+            damper_history: &[],
+            fingerprint: None,
+            sliders: case.sliders,
+            flags: case.flags.clone(),
+            toggles: case.toggles,
+            locks: case.locks.clone(),
+            verification: Verification::default(),
+        },
+        &mut |ev| events.push(ev),
+    );
+    assert!(events.iter().any(|e| e.stage == crate::opt::solve::SearchStage::Balance && e.step > 0));
+    assert!(events.iter().any(|e| e.stage == crate::opt::solve::SearchStage::Dampers));
+    for w in events.windows(2) {
+        assert!(w[1].fraction >= w[0].fraction - 1e-9, "progress went backwards: {:?} -> {:?}", w[0], w[1]);
+        assert!(w[1].candidates >= w[0].candidates, "candidate count decreased: {:?} -> {:?}", w[0], w[1]);
+    }
+    assert!(events.last().unwrap().candidates >= p.solution.candidates);
+}
+
 #[cfg(feature = "duckdb-native")]
 mod release_gate {
     use std::collections::BTreeMap;

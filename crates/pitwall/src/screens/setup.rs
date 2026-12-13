@@ -21,7 +21,7 @@ use crate::lmu::svm::SvmFile;
 use crate::metrics::suspension::{VelocityHistogram, BINS, BIN_MM_S, RANGE_MM_S};
 use crate::metrics::StintMetrics;
 use crate::opt::pack::{trim_setup, Trim};
-use crate::opt::solve::Toggles;
+use crate::opt::solve::{SearchProgress, SearchStage, Toggles};
 use crate::opt::target::{Anchor, BalanceTarget, RANGE_STEPS};
 use crate::opt::why::{capitalise, change_reason, damper_reason, explain_with, rule_label, Why};
 use crate::screens::names::{pretty_name, setup_diff};
@@ -112,6 +112,12 @@ pub struct PlanView {
     pub car_key: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct SearchStats {
+    pub candidates: usize,
+    pub damper_candidates: usize,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ProposalPayload {
     // The stint the proposal is built from.
@@ -123,6 +129,7 @@ pub struct ProposalPayload {
     pub why: Why,
     // Brake pressure is set by feel on this car (no ABS): the lock-ups button applies.
     pub brake_pressure_by_feel: bool,
+    pub search: SearchStats,
     pub plan: PlanView,
     #[serde(skip)]
     pub base: StoredStint,
@@ -219,10 +226,37 @@ pub fn proposal_with(
     toggles: Toggles,
     scales_of: impl FnOnce(&str) -> Result<CarScales, StoreError>,
 ) -> Result<Option<ProposalPayload>, StoreError> {
+    proposal_with_progress(store, stint_id, toggles, scales_of, &mut |_| {})
+}
+
+pub fn proposal_with_progress(
+    store: &Store,
+    stint_id: i64,
+    toggles: Toggles,
+    scales_of: impl FnOnce(&str) -> Result<CarScales, StoreError>,
+    on_progress: &mut dyn FnMut(SearchProgress),
+) -> Result<Option<ProposalPayload>, StoreError> {
     let Some(asked) = store.stint_by_id(stint_id)? else { return Ok(None) };
-    let Some(planned) = store.plan_for(&asked.file_name, toggles)? else { return Ok(None) };
+    let mut evaluated = 0usize;
+    let Some(planned) = store.plan_for_with_progress(&asked.file_name, toggles, &mut |ev| {
+        evaluated = evaluated.max(ev.candidates);
+        on_progress(ev);
+    })? else {
+        return Ok(None);
+    };
     let base = planned.base;
     let p = &planned.proposal;
+    let search = SearchStats {
+        candidates: evaluated.max(p.solution.candidates),
+        damper_candidates: p.dampers.candidates,
+    };
+    on_progress(SearchProgress {
+        stage: SearchStage::Labels,
+        step: 0,
+        max_steps: 0,
+        candidates: search.candidates + search.damper_candidates,
+        fraction: 0.94,
+    });
     let scales = scales_of(&base.signature)?;
     let labels = Labels { scales: &scales };
     let row = |keys: Vec<String>, name: String, from: i32, to: i32, reason: String| {
@@ -260,6 +294,13 @@ pub fn proposal_with(
     let stint_id = base.id;
     let car_class = base.meta.car_class.clone();
     let car_key = base.signature.clone();
+    on_progress(SearchProgress {
+        stage: SearchStage::Done,
+        step: 0,
+        max_steps: 0,
+        candidates: search.candidates + search.damper_candidates,
+        fraction: 1.0,
+    });
     Ok(Some(ProposalPayload {
         stint_id,
         car_class,
@@ -268,6 +309,7 @@ pub fn proposal_with(
         locks,
         why,
         brake_pressure_by_feel,
+        search,
         plan: PlanView {
             target,
             measured,

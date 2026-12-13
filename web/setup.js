@@ -2,28 +2,93 @@
    (feel sliders, flags, the changes with locks, Write setup). Nothing folds. Balance is steering degrees against
    the car's target: positive = understeer (blue), negative = oversteer (red); the dot is now, the ring after the
    changes. Damper speeds are mm/s, bump positive. The proposal comes from S.from, the last stint with laps by default. */
-import {$, el, sv, clamp, fx, signed, api, t, S, C, heading, menu, seg, showError, stintById, stintNo, fromStint, bestLap, fmtLap, when} from "./state.js";
+import {$, el, sv, clamp, fx, signed, api, onEvent, t, S, C, heading, menu, seg, showError, stintById, stintNo, fromStint, bestLap, fmtLap, when} from "./state.js";
 import {CARS, family, drawSide, drawTop} from "./cars.js";
 
-let proposalTimer = null, proposalRunning = false, proposalAgain = false;
+let proposalTimer = null, proposalRunning = false, proposalAgain = false, searchTick = null;
 export const scheduleProposal = () => { clearTimeout(proposalTimer); proposalTimer = setTimeout(loadProposal, 120); };
+
+const fmtElapsed = ms => ms < 1000 ? `${Math.max(0, Math.round(ms))} ms` : `${(ms / 1000).toFixed(ms < 10000 ? 1 : 0)} s`;
+const fmtCount = n => Number(n || 0).toLocaleString();
+
+function searchText(sr) {
+ const n = fmtCount(sr.candidates);
+ if (sr.active) {
+  switch (sr.stage) {
+   case "balance": return sr.step > 0 ? t("search.balance_step", {step: sr.step, n}) : t("search.balance");
+   case "hint": return t("search.hint", {n});
+   case "dampers": return t("search.dampers", {n});
+   case "labels": return t("search.labels");
+   default: return t("search.loading");
+  }
+ }
+ return sr.candidates > 0 ? t("search.done", {n}) : t("search.ready");
+}
+
+function syncProgress() {
+ const box = $("sprog"); if (!box) return;
+ const sr = S.search, active = sr.active, done = !active && sr.stage === "done";
+ box.hidden = !active && !done;
+ box.classList.toggle("run", active);
+ box.classList.toggle("done", done);
+ const pct = active ? Math.max(4, Math.min(99, Math.round(sr.fraction * 100))) : done ? 100 : 0;
+ box.setAttribute("aria-valuenow", String(pct));
+ const msg = $("sprog-msg"), tm = $("sprog-time"), fill = $("sprog-fill");
+ if (msg) msg.textContent = searchText(sr);
+ if (tm) tm.textContent = active || done ? fmtElapsed(sr.elapsedMs) : "";
+ if (fill) fill.style.width = pct + "%";
+}
+
+onEvent("proposal-progress", ev => {
+ if (!ev || !S.search.active || ev.stint !== S.search.stint) return;
+ S.search.stage = ev.stage;
+ S.search.step = ev.step || 0;
+ S.search.candidates = ev.candidates || 0;
+ S.search.fraction = Math.max(S.search.fraction, ev.fraction || 0);
+ S.search.elapsedMs = Math.max(performance.now() - S.search.startedAt, ev.elapsed_ms || 0);
+ syncProgress();
+});
 
 export async function loadProposal() {
  clearTimeout(proposalTimer);
  if (proposalRunning) { proposalAgain = true; return; }
  const st = fromStint();
- if (!st) { S.proposal = null; if (S.screen === "setup") renderSetup(); return; }
- proposalRunning = true; setBusy(true);
+ if (!st) {
+  S.proposal = null;
+  S.search = {active: false, stint: null, stage: null, step: 0, candidates: 0, fraction: 0, startedAt: 0, elapsedMs: 0};
+  if (S.screen === "setup") renderSetup();
+  return;
+ }
+ proposalRunning = true;
+ const startedAt = performance.now();
+ S.search = {active: true, stint: st.id, stage: "loading", step: 0, candidates: 0, fraction: 0.06, startedAt, elapsedMs: 0};
+ clearInterval(searchTick);
+ searchTick = setInterval(() => {
+  if (!S.search.active) return;
+  S.search.elapsedMs = performance.now() - startedAt;
+  syncProgress();
+ }, 50);
+ setBusy(true);
+ syncProgress();
  let pr = null, failed = null;
- try { pr = await api("/api/proposal?stint=" + st.id); } catch (e) { failed = e; } finally { proposalRunning = false; }
+ try { pr = await api("/api/proposal?stint=" + st.id); } catch (e) { failed = e; } finally {
+  proposalRunning = false;
+  clearInterval(searchTick);
+  searchTick = null;
+ }
  if (proposalAgain) { proposalAgain = false; return loadProposal(); }
  S.proposalBusy = false;
+ const totalMs = pr && typeof pr.search_ms === "number" ? pr.search_ms : performance.now() - startedAt;
+ const totalCands = pr && pr.search ? (pr.search.candidates || 0) + (pr.search.damper_candidates || 0) : S.search.candidates;
+ S.search = failed
+  ? {active: false, stint: st.id, stage: null, step: 0, candidates: 0, fraction: 0, startedAt, elapsedMs: totalMs}
+  : {active: false, stint: st.id, stage: "done", step: 0, candidates: totalCands, fraction: 1, startedAt, elapsedMs: totalMs};
  if (failed) showError(failed.message);
  S.proposal = pr;
  if (S.screen === "setup") renderSetup();
 }
 
-function setBusy(on) { S.proposalBusy = on; const l = document.querySelector("#nextbody .list"); if (l) l.classList.toggle("busy", on); const w = $("write"); if (w && on) w.disabled = true; const f = $("finalize"); if (f && on) f.disabled = true; setStatus(on ? t("setup.working") : S.status); }
+function setBusy(on) { S.proposalBusy = on; const l = document.querySelector("#nextbody .list"); if (l) l.classList.toggle("busy", on); const w = $("write"); if (w && on) w.disabled = true; const f = $("finalize"); if (f && on) f.disabled = true; setStatus(on ? "" : S.status); }
 function setStatus(text, error) { const s = $("status"); if (!s) return; s.textContent = text || ""; s.classList.toggle("error", !!error); }
 
 // ---------- balance: one scale per phase, oversteer left, understeer right ----------
@@ -140,6 +205,13 @@ function renderNext(st, pr, plan) {
  if (pr && pr.brake_pressure_by_feel) rate("lockups", "next.brakes");
  rate("kerbs_unstable", "next.kerbs");
  parts.push(flags);
+ const prog = el("div", {class: "sprog", id: "sprog", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": "0"});
+ const prow = el("div", {class: "sprog-row"});
+ prow.append(el("span", {class: "sprog-msg", id: "sprog-msg"}), el("span", {class: "sprog-time", id: "sprog-time"}));
+ const pbar = el("div", {class: "sprog-bar"});
+ pbar.append(el("span", {class: "sprog-fill", id: "sprog-fill"}));
+ prog.append(prow, pbar);
+ parts.push(prog);
  const q = plan && plan.short, wrap = el("div", {class: "list" + (S.proposalBusy ? " busy" : "")});
  if (q) {
   const sst = stintById(q.stint), row = el("div", {class: "short"});
@@ -174,7 +246,8 @@ function renderNext(st, pr, plan) {
  w.onclick = async () => { w.disabled = true; try { await api("/api/write", {stint: st.id, signature: pr.signature}); S.written.add(pr.signature); S.status = t("next.writtenmsg"); } catch (e) { S.status = ""; setStatus(e.message, true); await loadProposal(); return; } renderSetup(); };
  foot.append(tt, fin, w); parts.push(foot);
  box.replaceChildren(...parts);
- if (pr && pr.error) setStatus(pr.error, true); else setStatus(S.proposalBusy ? t("setup.working") : S.status);
+ syncProgress();
+ if (pr && pr.error) setStatus(pr.error, true); else setStatus(S.proposalBusy ? "" : S.status);
 }
 
 // The Why? popup: the proposal in plain words, one list per section.

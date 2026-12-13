@@ -162,6 +162,27 @@ pub struct PaceHint {
     pub leaves_band: Vec<(BalanceCell, Degrees)>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchStage {
+    Loading,
+    Balance,
+    Hint,
+    Dampers,
+    Labels,
+    Done,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct SearchProgress {
+    pub stage: SearchStage,
+    pub step: usize,
+    pub max_steps: usize,
+    pub candidates: usize,
+    // Overall proposal pipeline progress in [0.0, 1.0].
+    pub fraction: f64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Solution {
     pub outcome: Outcome,
@@ -467,7 +488,14 @@ impl<M: MechanicalModel> Solver<'_, M> {
        candidates that fail no gate but Balance, ranked by time saved less
        CHANGE_COST per click from the proposal (no DIM_COST: a hint shows how
        much pace sits outside the band, not a sparse proposal).  */
-    fn pace_hint(&self, ctx: &SolveCtx, from_cand: &[i32], from_eval: FastEval) -> Option<PaceHint> {
+    fn pace_hint(
+        &self,
+        ctx: &SolveCtx,
+        from_cand: &[i32],
+        from_eval: FastEval,
+        base_candidates: usize,
+        on_progress: &mut dyn FnMut(SearchProgress),
+    ) -> Option<PaceHint> {
         let n = from_cand.len();
         let gain = |e: FastEval, c: &[i32]| -> f64 {
             let clicks: i32 = from_cand.iter().zip(c).map(|(a, b)| (a - b).abs()).sum();
@@ -482,8 +510,17 @@ impl<M: MechanicalModel> Solver<'_, M> {
         let mut cur_key = start_key;
         let mut cur_eval = from_eval;
         let mut cur_gain = gain(from_eval, from_cand);
+        let mut hint_candidates = 0usize;
 
-        for _ in 0..MAX_STEPS {
+        on_progress(SearchProgress {
+            stage: SearchStage::Hint,
+            step: 0,
+            max_steps: MAX_STEPS,
+            candidates: base_candidates,
+            fraction: 0.68,
+        });
+
+        for step_idx in 0..MAX_STEPS {
             let mut best: Option<(CandKey, FastEval, f64)> = None;
             self.space.for_each_neighbour(&cur_key[..n], |c| {
                 if !tc_unchanged(c) {
@@ -494,6 +531,7 @@ impl<M: MechanicalModel> Solver<'_, M> {
                     return;
                 }
                 let (e, _) = self.eval_inner(ctx, c, true);
+                hint_candidates += 1;
                 if (e.failed_mask & !GATE_BALANCE) != 0 {
                     return;
                 }
@@ -501,6 +539,14 @@ impl<M: MechanicalModel> Solver<'_, M> {
                 if best.is_none_or(|(_, _, bg)| g.total_cmp(&bg) != std::cmp::Ordering::Less) {
                     best = Some((key, e, g));
                 }
+            });
+            let step = step_idx + 1;
+            on_progress(SearchProgress {
+                stage: SearchStage::Hint,
+                step,
+                max_steps: MAX_STEPS,
+                candidates: base_candidates + hint_candidates,
+                fraction: 0.68 + 0.14 * (step as f64 / (step as f64 + 3.0)),
             });
             match best {
                 Some((key, e, g)) if g > cur_gain + 1e-9 => {
@@ -561,6 +607,10 @@ impl<M: MechanicalModel> Solver<'_, M> {
     }
 
     pub fn solve_with_hint(&self, compute_hint: bool) -> Solution {
+        self.solve_with_progress(compute_hint, &mut |_| {})
+    }
+
+    pub fn solve_with_progress(&self, compute_hint: bool, on_progress: &mut dyn FnMut(SearchProgress)) -> Solution {
         let ctx = self.prepare();
         let n = ctx.base_idx.len();
         let base_key = cand_key(&ctx.base_idx);
@@ -572,7 +622,15 @@ impl<M: MechanicalModel> Solver<'_, M> {
         let mut any_passed = false;
         let mut rej_counts = [0usize; 4];
 
-        for _ in 0..MAX_STEPS {
+        on_progress(SearchProgress {
+            stage: SearchStage::Balance,
+            step: 0,
+            max_steps: MAX_STEPS,
+            candidates: 0,
+            fraction: 0.15,
+        });
+
+        for step_idx in 0..MAX_STEPS {
             let mut best: Option<(CandKey, FastEval)> = None;
             self.space.for_each_neighbour(&cur_key[..n], |c| {
                 let key = cand_key(c);
@@ -593,6 +651,14 @@ impl<M: MechanicalModel> Solver<'_, M> {
                         }
                     }
                 }
+            });
+            let step = step_idx + 1;
+            on_progress(SearchProgress {
+                stage: SearchStage::Balance,
+                step,
+                max_steps: MAX_STEPS,
+                candidates,
+                fraction: 0.15 + 0.50 * (step as f64 / (step as f64 + 4.0)),
             });
             match best {
                 Some((key, e)) if e.better_than(cur_eval) => {
@@ -618,7 +684,7 @@ impl<M: MechanicalModel> Solver<'_, M> {
         } else {
             Outcome::AlreadyBest
         };
-        let hint = if compute_hint { self.pace_hint(&ctx, chosen_cand, cur_eval) } else { None };
+        let hint = if compute_hint { self.pace_hint(&ctx, chosen_cand, cur_eval, candidates, on_progress) } else { None };
         let changes = self.changes_with(&ctx, &ctx.base_idx, chosen_cand);
         let base = self.materialize(&ctx, &ctx.base_idx, false);
         let chosen = if changed { self.materialize(&ctx, chosen_cand, true) } else { base.clone() };

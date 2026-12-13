@@ -37,7 +37,7 @@ use pitwall::store::watch::Watcher;
 use pitwall::store::STORE_FILE;
 use serde_json::Value;
 use tauri::image::Image;
-use tauri::{AppHandle, Manager, State, Theme, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, State, Theme, WindowEvent};
 
 use crate::app::{App, WATCH_EVERY};
 
@@ -54,9 +54,15 @@ fn data_dir() -> PathBuf {
 }
 
 #[tauri::command]
-async fn api(app: State<'_, Arc<App>>, path: String, body: Option<Value>) -> Result<Value, String> {
+async fn api(handle: AppHandle, app: State<'_, Arc<App>>, path: String, body: Option<Value>) -> Result<Value, String> {
     let app = Arc::clone(&app);
-    tauri::async_runtime::spawn_blocking(move || api::call(&app, &path, body)).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        api::call_with_progress(&app, &path, body, &|ev| {
+            let _ = handle.emit("proposal-progress", ev);
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

@@ -295,7 +295,7 @@ button, input { font: inherit; color: inherit; }
 .hw .ax { display: flex; justify-content: space-between; font-size: 11px; color: var(--ink4); }
 .key2 { display: flex; gap: 14px; font-size: 12.5px; color: var(--ink2); white-space: nowrap; }
 .key2 i { display: inline-block; width: 14px; height: 4px; margin-right: 6px; vertical-align: 3px; }
-.nextbody { display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto auto; gap: 12px; min-height: 0; margin-right: 30px; margin-bottom: 22px; }
+.nextbody { display: grid; grid-template-rows: auto auto auto minmax(0, 1fr) auto auto; gap: 12px; min-height: 0; margin-right: 30px; margin-bottom: 22px; }
 .feel { display: grid; gap: 12px; }
 .fs { display: grid; gap: 2px; }
 .fs .q { font-size: 13px; color: var(--ink2); }
@@ -307,6 +307,18 @@ button, input { font: inherit; color: inherit; }
 .fs input::-webkit-slider-thumb { appearance: none; width: 20px; height: 20px; margin-top: -6px; border-radius: 50%; background: var(--yellow); border: 4px solid var(--panel); transition: transform .3s var(--spring); }
 .fs input:active::-webkit-slider-thumb { transform: scale(1.2); }
 .flags { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.sprog { display: grid; gap: 5px; }
+.sprog[hidden] { display: none; }
+.sprog-row { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font-size: 12px; line-height: 1.2; }
+.sprog-msg { color: var(--ink3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sprog-time { color: var(--ink2); font-variant-numeric: tabular-nums; flex: none; }
+.sprog-bar { position: relative; height: 4px; border-radius: 2px; background: var(--panel2); overflow: hidden; }
+.sprog-fill { display: block; height: 100%; width: 0%; border-radius: 2px; background: var(--ink4); transition: width .14s var(--ease), background-color .25s; }
+.sprog.run .sprog-msg { color: var(--cream); }
+.sprog.run .sprog-time { color: var(--yellow); font-weight: 500; }
+.sprog.run .sprog-fill { background: linear-gradient(90deg, var(--yellow) 0%, var(--cream) 50%, var(--yellow) 100%); background-size: 200% 100%; animation: sprog-shine 1.1s linear infinite; }
+@keyframes sprog-shine { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+@media (prefers-reduced-motion: reduce) { .sprog.run .sprog-fill { animation: none; background: var(--yellow); } }
 .short { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; color: var(--ink2); }
 .list { overflow: auto; display: grid; align-content: start; gap: 2px; transition: opacity .3s; }
 .list.busy { opacity: .4; }

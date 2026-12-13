@@ -30,7 +30,7 @@ use crate::physics::MechanicalModel;
 use crate::setup::CarSetup;
 use dampers::{plan_dampers, DamperInput, DamperPlan, DamperStint};
 use rules::{apply_rules, RuleChange, RuleInput};
-use solve::{DriverFlags, Solution, Solver, Toggles};
+use solve::{DriverFlags, SearchProgress, SearchStage, Solution, Solver, Toggles};
 use space::Space;
 use target::{BalanceTarget, Sliders};
 
@@ -87,15 +87,28 @@ impl Proposal {
 }
 
 pub fn plan<M: MechanicalModel>(model: &M, input: &PlanInput<'_>) -> Proposal {
-    plan_inner(model, input, true)
+    plan_inner(model, input, true, &mut |_| {})
+}
+
+pub fn plan_with_progress<M: MechanicalModel>(
+    model: &M,
+    input: &PlanInput<'_>,
+    on_progress: &mut dyn FnMut(SearchProgress),
+) -> Proposal {
+    plan_inner(model, input, true, on_progress)
 }
 
 // Balance search without damper regression or pace-hint walk (used by Trim::Safe).
 pub fn plan_balance_only<M: MechanicalModel>(model: &M, input: &PlanInput<'_>) -> Proposal {
-    plan_inner(model, input, false)
+    plan_inner(model, input, false, &mut |_| {})
 }
 
-fn plan_inner<M: MechanicalModel>(model: &M, input: &PlanInput<'_>, full: bool) -> Proposal {
+fn plan_inner<M: MechanicalModel>(
+    model: &M,
+    input: &PlanInput<'_>,
+    full: bool,
+    on_progress: &mut dyn FnMut(SearchProgress),
+) -> Proposal {
     let rules = apply_rules(&RuleInput {
         setup: input.setup,
         class: input.class,
@@ -109,6 +122,7 @@ fn plan_inner<M: MechanicalModel>(model: &M, input: &PlanInput<'_>, full: bool) 
     search_locks.extend(fixed.iter().map(|(k, _)| k.clone()));
     let space = Space::new(input.setup, input.class, &search_locks).with_fixed(fixed);
     let target = BalanceTarget::new(input.class, input.cells, input.fingerprint, input.sliders);
+    let mut seen_candidates = 0usize;
     let solution = Solver {
         model,
         space: &space,
@@ -118,8 +132,18 @@ fn plan_inner<M: MechanicalModel>(model: &M, input: &PlanInput<'_>, full: bool) 
         flags: &input.flags,
         toggles: input.toggles,
     }
-    .solve_with_hint(full);
+    .solve_with_progress(full, &mut |ev| {
+        seen_candidates = seen_candidates.max(ev.candidates);
+        on_progress(ev);
+    });
     let dampers = if full {
+        on_progress(SearchProgress {
+            stage: SearchStage::Dampers,
+            step: 0,
+            max_steps: 0,
+            candidates: seen_candidates.max(solution.candidates),
+            fraction: 0.85,
+        });
         // Lock any slow-damper keys the unified balance solver already moved so the
         // fast-damper/histogram pass does not overwrite or duplicate them.
         let mut damper_locks = search_locks;

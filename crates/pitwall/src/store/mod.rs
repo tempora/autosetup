@@ -50,9 +50,9 @@ use crate::metrics::balance::CellStats;
 use crate::metrics::laps::Lap;
 use crate::metrics::{analyse_stint, StintMetrics, METRICS_VERSION};
 use crate::opt::dampers::DamperStint;
-use crate::opt::solve::{AeroTrim, DriverFlags, Toggles};
+use crate::opt::solve::{AeroTrim, DriverFlags, SearchProgress, SearchStage, Toggles};
 use crate::opt::target::Sliders;
-use crate::opt::{plan, plan_balance_only, PlanInput, Proposal};
+use crate::opt::{plan_balance_only, plan_with_progress, PlanInput, Proposal};
 use crate::physics::calibration::model_for_car;
 use crate::setup::{fnv1a64_hex, CarSetup};
 use crate::telemetry::duckdb::DuckDbRecording;
@@ -776,16 +776,32 @@ impl Store {
        and damper history, the car model's fingerprint, and its calibration.
        None for an unknown or unusable stint.  */
     pub fn plan_for(&self, file_name: &str, toggles: Toggles) -> Result<Option<Planned>, StoreError> {
-        self.plan_with(file_name, toggles, false)
+        self.plan_with(file_name, toggles, false, &mut |_| {})
+    }
+
+    pub fn plan_for_with_progress(
+        &self,
+        file_name: &str,
+        toggles: Toggles,
+        on_progress: &mut dyn FnMut(SearchProgress),
+    ) -> Result<Option<Planned>, StoreError> {
+        self.plan_with(file_name, toggles, false, on_progress)
     }
 
     /* The Safe trim's plan (opt::pack): the target is the stint as measured
        moved one class feel step toward understeer in every corner phase.  */
     pub fn plan_safe(&self, file_name: &str) -> Result<Option<Planned>, StoreError> {
-        self.plan_with(file_name, Toggles::default(), true)
+        self.plan_with(file_name, Toggles::default(), true, &mut |_| {})
     }
 
-    fn plan_with(&self, file_name: &str, toggles: Toggles, safe: bool) -> Result<Option<Planned>, StoreError> {
+    fn plan_with(
+        &self,
+        file_name: &str,
+        toggles: Toggles,
+        safe: bool,
+        on_progress: &mut dyn FnMut(SearchProgress),
+    ) -> Result<Option<Planned>, StoreError> {
+        on_progress(SearchProgress { stage: SearchStage::Loading, step: 0, max_steps: 0, candidates: 0, fraction: 0.08 });
         let (base, undone, damper_history) = if safe {
             let Some((base, undone)) = self.resolve_base(file_name)? else { return Ok(None) };
             (base, undone, Vec::new())
@@ -833,7 +849,7 @@ impl Store {
             locks: self.locks(&base.signature, &base.meta.layout)?,
             verification,
         };
-        let proposal = if safe { plan_balance_only(&model, &input) } else { plan(&model, &input) };
+        let proposal = if safe { plan_balance_only(&model, &input) } else { plan_with_progress(&model, &input, on_progress) };
         Ok(Some(Planned { base, undone, proposal }))
     }
 

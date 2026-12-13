@@ -54,9 +54,11 @@ export const CALM = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 // Inside the desktop app the API is the Tauri `api` command (same paths and bodies); in a browser, the Python server.
 const IPC = window.__TAURI__ && window.__TAURI__.core;
+const EVT = window.__TAURI__ && window.__TAURI__.event;
 const msg = e => typeof e === "string" ? e : (e && e.message) || String(e);
-// Desktop-only commands (updates); null in a browser.
+// Desktop-only commands (updates) and event listeners; no-ops in a browser.
 export const ipc = IPC ? (cmd, args) => IPC.invoke(cmd, args || {}).catch(e => { throw new Error(msg(e)); }) : null;
+export const onEvent = EVT ? (name, fn) => { EVT.listen(name, e => fn(e.payload)).catch(() => {}); } : () => {};
 export async function api(url, body) {
  if (IPC) {
   try { return await IPC.invoke("api", {path: url, body: body === undefined ? null : body}); }
@@ -106,7 +108,8 @@ export const showError = m => { $("err").textContent = m || ""; $("err").title =
 // a, b: "stint:seq" keys of the lap on screen and the compared lap; from: the stint Next setup proposes from.
 export const S = {screen: "home", state: null, live: {state: "off"}, history: false, session: null, stints: [], open: new Set(),
  a: null, b: null, lapA: null, lapB: null, map: null, mapCtx: null,
- proposal: null, proposalBusy: false, from: null, written: new Set(), kerbs: "off", hists: {}, feelTarget: null, status: "",
+ proposal: null, proposalBusy: false, search: {active: false, stint: null, stage: null, step: 0, candidates: 0, fraction: 0, startedAt: 0, elapsedMs: 0},
+ from: null, written: new Set(), kerbs: "off", hists: {}, feelTarget: null, status: "",
  settings: null, hq: "", hcls: "all", hsort: "recent", hopen: new Set()};
 
 // ---------- stint & lap helpers ----------
