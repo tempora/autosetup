@@ -93,6 +93,15 @@ fn every_route_answers_on_real_recordings() {
     let (id, file) = (stint["id"].as_i64().unwrap(), stint["file_name"].as_str().unwrap().to_string());
     let seq = stint["laps"].as_array().unwrap().iter().find(|l| l["clean"] == true).unwrap()["seq"].as_u64().unwrap();
     println!("{} stints in session {}; stint {id} lap {seq}", stints.len(), session["context"]);
+    // The stint numbers panel reads these per-lap means: present and physical on a real Barcelona recording.
+    let stats = &stint["stats"];
+    assert!(stats["flying_laps"].as_u64().unwrap() > 0);
+    let vmax_kmh = stats["v_max_ms"].as_f64().unwrap() * 3.6;
+    assert!((200.0..300.0).contains(&vmax_kmh), "top speed {vmax_kmh} km/h");
+    for w in ["fl", "fr", "rl", "rr"] {
+        assert!(stats["t_crown"][w].as_f64().unwrap().abs() < 30.0);
+        assert!((0.0..120.0).contains(&stats["rh_min_mm"][w].as_f64().unwrap()));
+    }
 
     let map = get(&app, &format!("/api/trackmap?context={}", session["context"].as_str().unwrap()));
     for s in &stints {

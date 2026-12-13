@@ -147,7 +147,7 @@ export const ICON = {
  sliders: c => [[5, 15], [12, 7], [19, 12]].map(([y, x]) => `<path d="M2.5 ${y}h19" stroke="${c}" stroke-width="2" stroke-linecap="round"/><circle cx="${x}" cy="${y}" r="3.2" fill="${c}" stroke="#181826" stroke-width="1.4"/>`).join(""),
  bal: c => `<path d="M2.5 11.5 21.5 7.5" stroke="${c}" stroke-width="2.6" stroke-linecap="round"/><path d="M12 9.5 17 20H7Z" fill="${c}"/><circle cx="3.5" cy="11.3" r="2" fill="${c}"/><circle cx="20.5" cy="7.7" r="2" fill="${c}"/>`,
  side: c => `<path d="M1.5 16.5v-3.2l3.6-1.3 3.4-4h7.2l3.6 4 3.2 1.1v3.4Z" fill="${c}"/><circle cx="7" cy="17" r="3" fill="${c}" stroke="#181826" stroke-width="1.6"/><circle cx="17.5" cy="17" r="3" fill="${c}" stroke="#181826" stroke-width="1.6"/>`,
- chg: c => `<rect x="7" y="2" width="10" height="20" rx="4" fill="none" stroke="${c}" stroke-width="2.2"/><path d="M12 7 15 12H9Z" fill="${c}"/><path d="M12 19 9 14h6Z" fill="${c}"/>`,
+ stats: c => [[3, 13], [10, 5], [17, 9]].map(([x, y]) => `<rect x="${x}" y="${y}" width="4.5" height="${20 - y}" fill="${c}"/>`).join("") + `<path d="M1.5 21.6h21" stroke="${c}" stroke-width="1.6"/>`,
  damp: c => `<path d="M7 2.5h10M7 21.5h10" stroke="${c}" stroke-width="2.6" stroke-linecap="round"/><path d="M12 2.5v2.5l-5 2.5 10 3-10 3 10 3-5 2.5v2.5" fill="none" stroke="${c}" stroke-width="2.2" stroke-linejoin="round"/>`,
  driver: c => `<path d="M2.5 18C2.5 9.5 7.5 4.5 13 4.5S21.5 8.5 21.5 13.5V18Z" fill="${c}"/><path d="M11 9.5h10.5v4.5H13Z" fill="#181826"/>`,
  gear: c => `<circle cx="12" cy="12" r="3.4" fill="${c}"/>` + [0, 45, 90, 135].map(a => `<rect x="10.6" y="2" width="2.8" height="20" fill="${c}" transform="rotate(${a} 12 12)"/>`).join("") + `<circle cx="12" cy="12" r="6.5" fill="none" stroke="${c}" stroke-width="2.4"/>`,

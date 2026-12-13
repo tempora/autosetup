@@ -11,6 +11,7 @@ use serde::Serialize;
 
 use crate::lmu::builds::format_recording_time;
 use crate::metrics::laps::Lap;
+use crate::metrics::summary::StintSummary;
 use crate::metrics::StintMetrics;
 use crate::screens::names::{setup_diff, SetupChange};
 use crate::store::{Rating, StintLaps, Store, StoreError, StoredStint};
@@ -232,6 +233,8 @@ pub struct StintRow {
     pub setup_name: Option<String>,
     pub laps: Vec<LapRow>,
     pub summary: StintSummaryRow,
+    // Per-lap means over flying laps (metrics::summary).
+    pub stats: StintSummary,
     pub rating: Option<Rating>,
     // Against the previous stint of the same car and layout.
     pub changes: Vec<SetupChange>,
@@ -255,7 +258,8 @@ pub fn session_stints(store: &Store, session_id: i64) -> Result<Option<Stints>, 
         .enumerate()
         .filter(|(_, s)| session.stint_ids.contains(&s.id))
         .map(|(i, s)| {
-            let laps = lap_rows(s.usable().expect("usable"));
+            let m = s.usable().expect("usable");
+            let laps = lap_rows(m);
             Ok(StintRow {
                 id: s.id,
                 file_name: s.file_name.clone(),
@@ -263,6 +267,7 @@ pub fn session_stints(store: &Store, session_id: i64) -> Result<Option<Stints>, 
                 session_type: s.meta.session_type.clone(),
                 setup_name: None,
                 summary: summary_row(&laps),
+                stats: m.summary,
                 laps,
                 rating: store.rating(&s.file_name)?,
                 changes: i.checked_sub(1).map_or_else(Vec::new, |p| setup_diff(&context[p].meta.setup, &s.meta.setup)),

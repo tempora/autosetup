@@ -1,9 +1,9 @@
-/* Setup: balance per corner phase, the car from the side and from above, damper histograms, and Next setup
+/* Setup: balance per corner phase, the car from the side, stint numbers against the previous stint, damper histograms, and Next setup
    (feel sliders, flags, the changes with locks, Write setup). Nothing folds. Balance is steering degrees against
    the car's target: positive = understeer (blue), negative = oversteer (red); the dot is now, the ring after the
-   changes. Damper speeds are mm/s, bump positive. The proposal comes from S.from, the last stint with laps by default. */
-import {$, el, sv, clamp, fx, signed, api, onEvent, t, S, C, heading, menu, seg, showError, stintById, stintNo, fromStint, bestLap, fmtLap, when} from "./state.js";
-import {CARS, family, drawSide, drawTop} from "./cars.js";
+   changes. Stint numbers are per-lap means over flying laps. Damper speeds are mm/s, bump positive. The proposal comes from S.from, the last stint with laps by default. */
+import {$, el, sv, clamp, fx, signed, cv, UNIT, api, onEvent, t, S, C, heading, menu, seg, showError, stintById, stintNo, fromStint, bestLap, fmtLap, when} from "./state.js";
+import {CARS, family, drawSide} from "./cars.js";
 
 let proposalTimer = null, proposalRunning = false, proposalAgain = false, searchTick = null;
 export const scheduleProposal = () => { clearTimeout(proposalTimer); proposalTimer = setTimeout(loadProposal, 120); };
@@ -155,6 +155,53 @@ function histogram(w, h, prev, knee) {
  return cell;
 }
 
+// ---------- stint numbers: this stint against the previous one in the session ----------
+// Scalar rows read [label, value of a stint, decimals]; wheel rows give {fl, fr, rl, rr}, axle rows {front, rear}.
+// Tyre numbers are temperature differences: °F scales by 1.8 without an offset.
+const dT = w => w && Object.fromEntries(Object.entries(w).map(([k, v]) => [k, v == null ? v : UNIT.temp === "°F" ? v * 1.8 : v]));
+const STATS = [
+ {key: "pace", rows: [
+  ["best", s => s.summary.best, 3, fmtLap], ["median", s => s.summary.median, 3, fmtLap], ["sigma", s => s.summary.consistency, 3],
+  ["vmax", s => s.stats.v_max_ms == null ? null : cv("speed", s.stats.v_max_ms * 3.6), 0], ["flat", s => s.stats.straight_time_s, 1]]},
+ {key: "aids", rows: [["tc", s => s.stats.tc_s, 1], ["tcn", s => s.stats.tc_events, 1], ["cs", s => s.stats.cs_exit, 1]]},
+ {key: "tyres", wheels: true, rows: [["crown", s => dT(s.stats.t_crown), 1], ["spread", s => dT(s.stats.t_spread), 1]]},
+ {key: "platform", wheels: true, rows: [["rh", s => s.stats.rh_min_mm, 1],
+  ["bottom", s => ({front: s.stats.bottoming_s, rear: s.stats.bottoming_rear_s}), 2],
+  ["packers", s => { const p = s.stats.third_packers || {}; return {front: p.front == null ? null : p.front * 100, rear: p.rear == null ? null : p.rear * 100}; }, 0]]},
+];
+const WHEELS = ["fl", "fr", "rl", "rr"];
+const delta = (a, b, d) => a == null || b == null ? "" : signed(+(a - b).toFixed(d) || 0, d);
+
+function stats(box, st, prev) {
+ if (!st.stats) { box.replaceChildren(el("div", {class: "empty"}, t("stats.none"))); return; }
+ const grid = el("div", {class: "stgrid"});
+ for (const g of STATS) {
+  const tb = el("table", {class: g.wheels ? "stt wh" : "stt"}), head = el("tr");
+  head.append(el("th"), ...(g.wheels ? WHEELS.map(w => t("wheel." + w)) : [t("stats.this"), t("stats.change")]).map(h => el("th", {}, h)));
+  tb.append(head);
+  for (const [k, get, d, f = v => fx(v, d)] of g.rows) {
+   const now = get(st), was = prev ? get(prev) : null, tr = el("tr");
+   const was1 = v => prev ? {"data-tip": t("stats.prevtip", {v: f(v)})} : {};
+   tr.append(el("td", {class: "l", "data-tip": t(`tip.stats.${k}`)}, t("stats." + k, {speed: UNIT.speed, temp: UNIT.temp})));
+   if (!g.wheels) tr.append(el("td", {class: "v"}, f(now)), el("td", {class: "d", ...was1(was)}, delta(now, was, d)));
+   else {
+    if (!now || Object.values(now).every(v => v == null)) continue;  // e.g. no third spring to reach its packers
+    const span = "front" in now;
+    tr.append(...(span ? ["front", "rear"] : WHEELS).map(w => {
+     const td = el("td", {class: "v", colspan: span ? 2 : 1, ...was1(was && was[w])}, f(now[w])), dd = was ? delta(now[w], was[w], d) : "";
+     if (dd) td.append(el("small", {}, dd));
+     return td;
+    }));
+   }
+   tb.append(tr);
+  }
+  const grp = el("div", {class: "stg"});
+  grp.append(el("h3", {}, t("stats." + g.key)), tb);
+  grid.append(grp);
+ }
+ box.replaceChildren(grid);
+}
+
 // ---------- the page ----------
 const dir = c => Math.sign((c.after ?? 0) - (c.before ?? 0));
 const LOCK = '<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="1"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
@@ -162,21 +209,21 @@ const UNLOCK = '<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="1
 const FLOPPY = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3.5h11.5l3.5 3.5v11.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2z"/><path class="sh2" d="M7.5 3.5v5h7v-5"/><rect x="6.5" y="13" width="11" height="7.5" rx="1"/></svg>';
 
 export function renderSetup() {
- for (const [id, k, c, key] of [["h-bal", "bal", C.yellow, "balance.title"], ["h-side", "side", C.blue, "side.title"], ["h-chg", "chg", C.blue, "changes.title"], ["h-damp", "damp", C.red, "dampers.title"], ["h-next", "sliders", C.cream, "next.title"]])
+ for (const [id, k, c, key] of [["h-bal", "bal", C.yellow, "balance.title"], ["h-side", "side", C.blue, "side.title"], ["h-stats", "stats", C.blue, "stats.title"], ["h-damp", "damp", C.red, "dampers.title"], ["h-next", "sliders", C.cream, "next.title"]])
   heading(id, k, c, t(key));
  const st = fromStint(), pr = S.proposal && st && S.proposal.stint_id === st.id ? S.proposal : null, plan = pr && pr.plan;
  $("key2").innerHTML = `<span><i style="background:${C.cream}"></i>${t("dampers.this")}</span><span><i style="background:${C.ink3}"></i>${t("dampers.prev")}</span><span><i style="background:${C.panel2};height:10px;vertical-align:-1px"></i>${t("dampers.slow")}</span>`;
  seg($("kerbs"), ["off", "on", "both"], [t("kerbs.off"), t("kerbs.on"), t("kerbs.both")], S.kerbs, v => { S.kerbs = v; if (fromStint()) dampers($("dampbody")); });
  if (!S.session || !st) {
   $("balbody").replaceChildren(el("div", {class: "empty"}, t("stints.none")));
-  for (const id of ["sidev", "topv", "dampbody", "nextbody"]) $(id).replaceChildren();
+  for (const id of ["sidev", "statsbody", "dampbody", "nextbody"]) $(id).replaceChildren();
   $("fromv").textContent = ""; $("fromdd").disabled = true; $("why").disabled = true;
   return;
  }
  balance($("balbody"), plan);
  const car = CARS[family((pr && pr.car_class) || (S.session && S.session.car_class))];
  $("sidev").replaceChildren(); drawSide($("sidev"), plan && plan.platform, car);
- $("topv").replaceChildren(); drawTop($("topv"), pr ? pr.changes : [], car);
+ stats($("statsbody"), st, S.stints[S.stints.indexOf(st) - 1]);
  dampers($("dampbody"));
  renderNext(st, pr, plan);
 }
