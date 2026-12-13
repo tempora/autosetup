@@ -66,6 +66,9 @@ knobs! {
     aero_cl_a in (0.3, 3.5),
     aero_front_base in (0.35, 0.55),
     aero_rake_gain in (0.0, 0.25),
+    tc_map_gain_deg in (0.0, 1.5),
+    tc_cut_gain_deg in (0.0, 1.5),
+    tc_slip_gain_deg in (0.0, 1.5),
 }
 
 // Effective bounds for a knob, keeping aero_cl_a within ±50% of the class baseline

@@ -43,7 +43,7 @@ impl StintObservation {
     pub fn from_cell(setup: MechanicalSetup, cell: &CellStats) -> Self {
         Self {
             setup,
-            state: CornerState { speed: cell.v_min, phase: cell.cell.phase, a_lon: cell.a_lon, a_lat: cell.a_lat_p95 },
+            state: CornerState::of_cell(cell),
             measured_ua: cell.ua,
             measured_lat_g: cell.a_lat_p95,
         }

@@ -12,7 +12,12 @@
    October 2026.  `TyresTempLeft/Right` are car-frame sides: the inner edge is
    Right on the left-hand wheels and Left on the right-hand ones.  Brake
    temperatures are °C; third-spring deflection (m) is optional because only
-   cars with a third element log it.  */
+   cars with a third element log it.  `Wheel Speed` is the hub's speed over
+   the ground and carries no slip, so driven-wheel slip comes from `Engine RPM`
+   and `Gear`: per gear, ground speed / RPM is calibrated on part-throttle
+   samples (SLIP_CAL_THROTTLE, no brake), and slip = RPM·k / v − 1
+   (+ wheelspin).  It is NaN below MIN_SLIP_SPEED, in neutral, and in a gear
+   with fewer than MIN_SLIP_CAL calibration samples.  */
 
 use serde::{Deserialize, Serialize};
 
@@ -28,6 +33,9 @@ pub const DT: f64 = 1.0 / GRID_HZ;
 const EARTH_RADIUS_M: f64 = 6_371_000.0;
 const YAW_MAX_LAG_S: f64 = 0.4;
 const GPS_SMOOTH_S: f64 = 0.3;
+const MIN_SLIP_SPEED: f64 = 10.0;
+const SLIP_CAL_THROTTLE: (f64, f64) = (0.05, 0.5);
+const MIN_SLIP_CAL: usize = 50;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SteeringGeometry {
@@ -97,6 +105,8 @@ pub struct Signals {
     pub ride_height: Vec<Wheel<f64>>,
     pub tc: Vec<bool>,
     pub abs: Vec<bool>,
+    // Driven-wheel slip ratio, + wheelspin; NaN where unknown.
+    pub drive_slip: Vec<f64>,
     pub tyre_temp: Vec<Wheel<TreadTemps>>,
     // Brake disc temperature, °C.
     pub brake_temp: Vec<Wheel<f64>>,
@@ -147,6 +157,7 @@ impl Signals {
             .map(|v| if percent { v / 100.0 } else { v })
             .collect();
         let yaw_rate = yaw_rate(src, &t, &speed, &steer)?;
+
         let a_lat = speed.iter().zip(&yaw_rate).map(|(v, r)| v * r / GRAVITY).collect();
         let a_lon = gradient(&moving_average(&speed, 5), &t)
             .into_iter()
@@ -176,13 +187,17 @@ impl Signals {
             _ => None,
         };
 
+        let throttle: Vec<f64> = linear("Throttle Pos")?.into_iter().map(|v| v / 100.0).collect();
+        let brake: Vec<f64> = linear("Brake Pos")?.into_iter().map(|v| v / 100.0).collect();
+        let slip = drive_slip(&speed, &linear("Engine RPM")?, &src.scalar_channel("Gear")?.sample_zoh(&grid), &throttle, &brake);
         Ok(Self {
             dist: lap_distance(src, &t)?,
             brake_temp: wheel("Brakes Temp")?,
             third,
-            throttle: linear("Throttle Pos")?.into_iter().map(|v| v / 100.0).collect(),
-            brake: linear("Brake Pos")?.into_iter().map(|v| v / 100.0).collect(),
+            throttle,
+            brake,
             ride_height: wheel("RideHeights")?,
+            drive_slip: slip,
             tc: flag("TC")?,
             abs: flag("ABS")?,
             tyre_temp,
@@ -194,6 +209,26 @@ impl Signals {
             a_lon,
         })
     }
+}
+
+// Driven-wheel slip per sample from engine speed (see the module comment).
+pub fn drive_slip(speed: &[f64], rpm: &[f64], gear: &[f64], throttle: &[f64], brake: &[f64]) -> Vec<f64> {
+    let gear: Vec<i64> = gear.iter().map(|g| g.round() as i64).collect();
+    let moving = |i: usize| gear[i] > 0 && speed[i] > MIN_SLIP_SPEED && rpm[i] > 0.0;
+    let mut k: std::collections::BTreeMap<i64, Vec<f64>> = std::collections::BTreeMap::new();
+    for i in (0..speed.len()).filter(|&i| moving(i)) {
+        if throttle[i] > SLIP_CAL_THROTTLE.0 && throttle[i] < SLIP_CAL_THROTTLE.1 && brake[i] <= 0.0 {
+            k.entry(gear[i]).or_default().push(speed[i] / rpm[i]);
+        }
+    }
+    let k: std::collections::BTreeMap<i64, f64> =
+        k.into_iter().filter(|(_, v)| v.len() >= MIN_SLIP_CAL).filter_map(|(g, v)| Some((g, crate::metrics::stats::median(&v)?))).collect();
+    (0..speed.len())
+        .map(|i| match k.get(&gear[i]) {
+            Some(kg) if moving(i) => rpm[i] * kg / speed[i] - 1.0,
+            _ => f64::NAN,
+        })
+        .collect()
 }
 
 // Yaw rate from the GPS track heading, signed and lag-aligned to the steering.

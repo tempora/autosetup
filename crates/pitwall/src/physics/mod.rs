@@ -3,7 +3,7 @@
    setup coordinates via lateral load transfer distribution (LLTD), nonlinear
    tyre load sensitivity μ(Fz), aero balance shift, longitudinal load transfer
    from the measured a_lon, a per-axle friction circle, and phase-dependent
-   differential locking.
+   differential locking, and traction control on exit.
 
    Sign conventions: positive understeer angle means understeer; positive rake
    means higher rear ride height; a_lon is + accelerating, − braking.  Under
@@ -37,6 +37,9 @@ const SQUAT_GAIN_DEG: f64 = 0.45;
 // Slow damper transient pitch coupling across [0, 1] on Entry (nose dive) and
 // Exit (rear squat); zero in steady-state Mid.
 const DAMPER_PITCH_GAIN_DEG: f64 = 0.35;
+// Exit wheelspin (slip ratio) at which the TC gains apply in full; TC acts in
+// proportion to the wheelspin it has to catch, so none means no effect.
+pub const TC_WHEELSPIN_REF: f64 = 0.02;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct CornerState {
@@ -46,12 +49,20 @@ pub struct CornerState {
     pub a_lon: Gs,
     // Measured lateral demand (p95 |a_lat|) the traction prediction is taken at.
     pub a_lat: Gs,
+    // Measured driven-wheel slip ratio (metrics::balance::CellStats::wheelspin; 0 unknown).
+    #[serde(default)]
+    pub wheelspin: f64,
 }
 
 impl CornerState {
     #[inline]
     pub const fn steady(speed: MetersPerSec, phase: CornerPhase) -> Self {
-        Self { speed, phase, a_lon: Gs::ZERO, a_lat: Gs::ZERO }
+        Self { speed, phase, a_lon: Gs::ZERO, a_lat: Gs::ZERO, wheelspin: 0.0 }
+    }
+
+    // A cell as the stint drove it.
+    pub fn of_cell(c: &crate::metrics::balance::CellStats) -> Self {
+        Self { speed: c.v_min, phase: c.cell.phase, a_lon: c.a_lon, a_lat: c.a_lat_p95, wheelspin: c.wheelspin.unwrap_or(0.0) }
     }
 }
 
@@ -86,7 +97,9 @@ macro_rules! define_terms {
             pub const ALL: &'static [Term] = &[$(Term::$variant),+];
         }
 
+        // A flag missing from a stored calibration takes Terms::default().
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(default)]
         pub struct Terms { $(pub $field: bool),+ }
 
         impl Terms {
@@ -113,6 +126,7 @@ define_terms! {
     Diff => diff,
     LongitudinalTransfer => longitudinal_transfer,
     FrictionCircle => friction_circle,
+    Tc => tc,
 }
 
 impl Term {
@@ -123,6 +137,7 @@ impl Term {
         Term::Diff,
         Term::LongitudinalTransfer,
         Term::FrictionCircle,
+        Term::Tc,
     ];
 }
 
@@ -134,6 +149,7 @@ impl Terms {
         diff: false,
         longitudinal_transfer: false,
         friction_circle: false,
+        tc: false,
     };
 }
 
@@ -146,6 +162,7 @@ impl Default for Terms {
 fn default_drag_wing_span() -> f64 { 0.16 }
 fn default_drag_front_wing_span() -> f64 { 0.05 }
 fn default_drag_rake_gain() -> f64 { 0.04 }
+fn default_tc_gain_deg() -> f64 { 0.3 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct VehicleParams {
@@ -177,6 +194,13 @@ pub struct VehicleParams {
     pub aero_drag_rake_gain: f64,
     pub understeer_gain_deg: f64,
     pub diff_gain_deg: f64,
+    // Exit understeer (deg) across each TC setting's range at TC_WHEELSPIN_REF.
+    #[serde(default = "default_tc_gain_deg")]
+    pub tc_map_gain_deg: f64,
+    #[serde(default = "default_tc_gain_deg")]
+    pub tc_cut_gain_deg: f64,
+    #[serde(default = "default_tc_gain_deg")]
+    pub tc_slip_gain_deg: f64,
 }
 
 /* Class baselines are published-spec starting points (mass with driver,
@@ -207,6 +231,9 @@ impl VehicleParams {
             aero_drag_rake_gain: 0.04,
             understeer_gain_deg: 6.0,
             diff_gain_deg: 0.6,
+            tc_map_gain_deg: 0.3,
+            tc_cut_gain_deg: 0.3,
+            tc_slip_gain_deg: 0.3,
         }
     }
 
@@ -234,6 +261,9 @@ impl VehicleParams {
             aero_drag_rake_gain: 0.05,
             understeer_gain_deg: 5.0,
             diff_gain_deg: 0.5,
+            tc_map_gain_deg: 0.3,
+            tc_cut_gain_deg: 0.3,
+            tc_slip_gain_deg: 0.3,
         }
     }
 
@@ -267,6 +297,9 @@ impl VehicleParams {
             aero_drag_rake_gain: 0.04,
             understeer_gain_deg: 5.0,
             diff_gain_deg: 0.5,
+            tc_map_gain_deg: 0.3,
+            tc_cut_gain_deg: 0.3,
+            tc_slip_gain_deg: 0.3,
         }
     }
 
@@ -362,6 +395,17 @@ impl QssModel {
             rear
         };
         drive / weight
+    }
+
+    // More TC intervention cuts drive at the rear on exit: less power oversteer.
+    fn tc_understeer(&self, setup: &MechanicalSetup, state: CornerState) -> f64 {
+        if !self.terms.tc || state.phase != CornerPhase::Exit {
+            return 0.0;
+        }
+        let p = &self.params;
+        let tc = setup.tc;
+        state.wheelspin.max(0.0) / TC_WHEELSPIN_REF
+            * (p.tc_map_gain_deg * (tc.map - 0.5) + p.tc_cut_gain_deg * (tc.cut - 0.5) + p.tc_slip_gain_deg * (tc.slip - 0.5))
     }
 
     fn diff_understeer(&self, setup: &MechanicalSetup, phase: CornerPhase) -> f64 {
@@ -501,6 +545,7 @@ impl MechanicalModel for QssModel {
         let understeer = Degrees::new(
             p.understeer_gain_deg * imbalance
                 + self.diff_understeer(setup, state.phase)
+                + self.tc_understeer(setup, state)
                 + Self::toe_understeer(setup, state.phase)
                 + Self::pitch_squat_understeer(setup, state)
                 + Self::damper_pitch_understeer(setup, state.phase),

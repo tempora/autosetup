@@ -37,12 +37,15 @@ pub enum DimKind {
     DiffPower,
     DiffCoast,
     BrakeBias,
+    TcMap,
+    TcCut,
+    TcSlip,
 }
 
 impl DimKind {
     // Front wing acts as an aero-balance lever; rear wing shifts aero balance
     // and total downforce, balanced in solve.rs against a straight-line drag cost.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 21] = [
         Self::FrontWing,
         Self::RearWing,
         Self::RideHeightFront,
@@ -61,6 +64,9 @@ impl DimKind {
         Self::DiffPower,
         Self::DiffCoast,
         Self::BrakeBias,
+        Self::TcMap,
+        Self::TcCut,
+        Self::TcSlip,
     ];
 
     pub const fn keys(self) -> &'static [&'static str] {
@@ -83,6 +89,9 @@ impl DimKind {
             Self::DiffPower => &["VM_DIFF_POWER"],
             Self::DiffCoast => &["VM_DIFF_COAST"],
             Self::BrakeBias => &["VM_BRAKE_BALANCE"],
+            Self::TcMap => &["VM_TRACTIONCONTROLMAP"],
+            Self::TcCut => &["VM_TRACTIONCONTROLPOWERCUTMAP"],
+            Self::TcSlip => &["VM_TRACTIONCONTROLSLIPANGLEMAP"],
         }
     }
 
@@ -97,7 +106,10 @@ impl DimKind {
             | Self::ToeFront
             | Self::ToeRear
             | Self::DiffPower
-            | Self::DiffCoast => 1,
+            | Self::DiffCoast
+            | Self::TcMap
+            | Self::TcCut
+            | Self::TcSlip => 1,
             Self::RearWing
             | Self::RideHeightFront
             | Self::RideHeightRear
@@ -134,6 +146,9 @@ impl DimKind {
             Self::DiffPower => "diff power ramp",
             Self::DiffCoast => "diff coast ramp",
             Self::BrakeBias => "brake bias",
+            Self::TcMap => "TC map",
+            Self::TcCut => "TC cut",
+            Self::TcSlip => "TC slip",
         }
     }
 }

@@ -172,7 +172,7 @@ impl<M: MechanicalModel> Solver<'_, M> {
     }
 
     fn state(c: &CellStats) -> CornerState {
-        CornerState { speed: c.v_min, phase: c.cell.phase, a_lon: c.a_lon, a_lat: c.a_lat_p95 }
+        CornerState::of_cell(c)
     }
 
     fn predict(&self, cand: &[i32]) -> Vec<CellPrediction> {

@@ -67,6 +67,8 @@ fn direction(kind: DimKind, up: bool) -> &'static str {
         (DimKind::ToeFront | DimKind::ToeRear, false) => "more toe-out",
         (DimKind::FrontWing | DimKind::RearWing, true) => "more",
         (DimKind::FrontWing | DimKind::RearWing, false) => "less",
+        (DimKind::TcMap | DimKind::TcCut | DimKind::TcSlip, true) => "more intervention",
+        (DimKind::TcMap | DimKind::TcCut | DimKind::TcSlip, false) => "less intervention",
         (_, true) => "stiffer",
         (_, false) => "softer",
     }
@@ -75,7 +77,7 @@ fn direction(kind: DimKind, up: bool) -> &'static str {
 // "softer front anti-roll bar", "brake bias more to the rear".
 fn move_words(kind: DimKind, up: bool) -> String {
     match kind {
-        DimKind::BrakeBias => format!("{} {}", kind.label(), direction(kind, up)),
+        DimKind::BrakeBias | DimKind::TcMap | DimKind::TcCut | DimKind::TcSlip => format!("{} {}", kind.label(), direction(kind, up)),
         DimKind::ToeFront | DimKind::ToeRear => format!("{} ({})", kind.label(), direction(kind, up)),
         DimKind::DiffPreload | DimKind::DiffPower | DimKind::DiffCoast => {
             format!("{} {}", if up { "more" } else { "less" }, kind.label())

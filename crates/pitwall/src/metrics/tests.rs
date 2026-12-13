@@ -13,6 +13,7 @@ use ::duckdb::{appender_params_from_iter, Connection};
 use crate::chassis::{BalanceCell, CornerPhase, Direction, SpeedBand};
 use crate::metrics::laps::{lap_distance, segment_laps};
 use crate::metrics::{analyse_stint, StintMetrics};
+use crate::metrics::signals::drive_slip;
 use crate::telemetry::duckdb::DuckDbRecording;
 use crate::telemetry::{TelemetryError, KERB_SURFACE_CODE};
 use crate::testdata::local_recordings;
@@ -172,6 +173,8 @@ fn write_fixture(path: &std::path::Path, steer_gain: f64, rates: Rates) {
         vec![(px / (r_earth * lat0.to_radians().cos())).to_degrees()]
     }));
     b.fixed("RideHeights", 100.0, "m", &sampled(100.0, |_| vec![0.05, 0.05, 0.07, 0.07]));
+    b.fixed("Engine RPM", 100.0, "RPM", &sampled(100.0, |_| vec![SPEED * 150.0]));
+    b.event("Gear", &[(0.0, 3.0)]);
     b.fixed("TC", 100.0, "", &sampled(100.0, |_| vec![0.0]));
     b.fixed("Brakes Temp", 50.0, "C", &sampled(50.0, |_| vec![600.0, 600.0, 500.0, 500.0]));
     for side in ["TyresTempLeft", "TyresTempCentre", "TyresTempRight"] {
@@ -413,4 +416,47 @@ fn real_recordings_produce_plausible_stint_metrics() {
     }
     assert!(failures.is_empty(), "missing channels:\n{}", failures.join("\n"));
     assert!(analysed > 0, "no recording with a flying lap");
+}
+
+/* Third gear at 100 rpm per m/s: part throttle grips, full throttle spins the
+   wheels 4 % faster than the car goes; second gear is never calibrated, and
+   braking samples never calibrate.  */
+#[test]
+fn drive_slip_is_engine_speed_over_ground_speed_per_gear() {
+    let n = 200;
+    let speed = vec![30.0; n];
+    let throttle: Vec<f64> = (0..n).map(|i| if i < 100 { 0.3 } else { 1.0 }).collect();
+    let rpm: Vec<f64> = (0..n).map(|i| if i < 100 { 3000.0 } else { 3120.0 }).collect();
+    let mut gear = vec![3.0; n];
+    gear[190..].fill(2.0);
+    let mut brake = vec![0.0; n];
+    brake[..10].fill(0.5);
+    let mut rpm_braking = rpm.clone();
+    rpm_braking[..10].fill(2000.0);
+    let slip = drive_slip(&speed, &rpm_braking, &gear, &throttle, &brake);
+    assert!(slip[50].abs() < 1e-12 && (slip[150] - 0.04).abs() < 1e-12, "{} {}", slip[50], slip[150]);
+    assert!(slip[195].is_nan(), "an uncalibrated gear read {}", slip[195]);
+}
+
+/* Engine-speed wheelspin on real recordings: on slow full-throttle samples,
+   the driven wheels slip more while TC is cutting than while it is not, and
+   without TC the slip stays within a few percent.  */
+#[test]
+#[ignore = "requires local LMU .duckdb recordings (PITWALL_TELEMETRY_DIR or PITWALL_TEST_RECORDING)"]
+fn real_wheelspin_is_higher_while_tc_cuts() {
+    let (mut on, mut off) = (Vec::new(), Vec::new());
+    for path in local_recordings() {
+        let Ok(rec) = DuckDbRecording::open(&path) else { continue };
+        let Ok(sig) = crate::metrics::signals::Signals::load(&rec) else { continue };
+        for i in 0..sig.len() {
+            let s = sig.drive_slip[i];
+            if s.is_finite() && sig.throttle[i] > 0.9 && sig.speed[i] < 45.0 {
+                if sig.tc[i] { on.push(s) } else { off.push(s) }
+            }
+        }
+    }
+    let (m_on, m_off) = (crate::metrics::stats::median(&on).unwrap(), crate::metrics::stats::median(&off).unwrap());
+    println!("full-throttle slow samples: TC cutting {} (median slip {:.2} %), not cutting {} ({:.2} %)", on.len(), 100.0 * m_on, off.len(), 100.0 * m_off);
+    assert!(m_on > m_off, "TC cutting showed no more wheelspin");
+    assert!((0.0..0.08).contains(&m_off), "median slip without TC {m_off}");
 }

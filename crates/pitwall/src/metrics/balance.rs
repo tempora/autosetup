@@ -121,6 +121,9 @@ pub struct PhaseObs {
     pub front_push_s: Seconds,
     #[serde(default)]
     pub yaw_overshoot_s: Seconds,
+    // Weighted mean positive driven-wheel slip ratio; None where unknown.
+    #[serde(default)]
+    pub wheelspin: Option<f64>,
     pub kerb: bool,
 }
 
@@ -176,6 +179,11 @@ pub fn observe(
                 tc_s: weighted_secs(&|i| sig.tc[i]),
                 front_push_s: weighted_secs(&|i| per.front_push[i]),
                 yaw_overshoot_s: weighted_secs(&|i| per.yaw_overshoot[i]),
+                wheelspin: {
+                    let (s, sw): (Vec<f64>, Vec<f64>) =
+                        sel.iter().zip(&w).filter(|(&i, _)| sig.drive_slip[i].is_finite()).map(|(&i, &wt)| (sig.drive_slip[i].max(0.0), wt)).unzip();
+                    weighted_mean(&s, &sw)
+                },
                 kerb: sel
                     .iter()
                     .zip(&w)
@@ -206,6 +214,9 @@ pub struct CellStats {
     pub front_push_s: Seconds,
     #[serde(default)]
     pub yaw_overshoot_s: Seconds,
+    // Mean over passes of PhaseObs::wheelspin where known.
+    #[serde(default)]
+    pub wheelspin: Option<f64>,
     // Total time the stint spent in this cell (phase weight × sample period).
     pub time_s: Seconds,
 }
@@ -271,6 +282,7 @@ pub fn aggregate<'a>(obs: impl IntoIterator<Item = &'a PhaseObs> + Clone) -> Vec
                 tc_s: Seconds::new(mean(&col(&|o| o.tc_s.raw()))?),
                 front_push_s: Seconds::new(mean(&col(&|o| o.front_push_s.raw()))?),
                 yaw_overshoot_s: Seconds::new(mean(&col(&|o| o.yaw_overshoot_s.raw()))?),
+                wheelspin: mean(&sel.iter().filter_map(|o| o.wheelspin).collect::<Vec<_>>()),
                 time_s: Seconds::new(col(&|o| o.weight).iter().sum::<f64>() * DT),
             })
         })

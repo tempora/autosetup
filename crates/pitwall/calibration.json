@@ -44,33 +44,40 @@
         "aero_front_base": 0.44,
         "aero_rake_gain": 0.08,
         "aero_wing_balance_gain": -0.06,
-        "understeer_gain_deg": 2.8375,
-        "diff_gain_deg": 0.65
+        "aero_drag_wing_span": 0.16,
+        "aero_drag_front_wing_span": 0.05,
+        "aero_drag_rake_gain": 0.04,
+        "understeer_gain_deg": 3.125,
+        "diff_gain_deg": 0.65,
+        "tc_map_gain_deg": 0.3,
+        "tc_cut_gain_deg": 0.3,
+        "tc_slip_gain_deg": 0.3
       },
       "terms": {
         "load_sensitivity": true,
         "aero_balance": false,
         "diff": true,
         "longitudinal_transfer": false,
-        "friction_circle": false
+        "friction_circle": false,
+        "tc": false
       },
       "lambda": 0.03,
       "no_change": {
         "pairs": 128,
-        "ua_mae_deg": 0.19841793534743501,
+        "ua_mae_deg": 0.19855139788831658,
         "lat_g_mae": 0.07446688970242445,
-        "ua_direction_accuracy": 0.34375
+        "ua_direction_accuracy": 0.3203125
       },
       "baseline": {
         "pairs": 128,
-        "ua_mae_deg": 0.23676211089652224,
+        "ua_mae_deg": 0.2411652810277022,
         "lat_g_mae": 0.08517931043957344,
-        "ua_direction_accuracy": 0.4765625
+        "ua_direction_accuracy": 0.46875
       },
       "calibrated": {
         "pairs": 128,
-        "ua_mae_deg": 0.19384502136133866,
-        "lat_g_mae": 0.07361650833990065,
+        "ua_mae_deg": 0.19542727773596996,
+        "lat_g_mae": 0.07370130252016313,
         "ua_direction_accuracy": 0.6640625
       },
       "ablations": [
@@ -78,60 +85,75 @@
           "term": "AeroBalance",
           "with": {
             "pairs": 128,
-            "ua_mae_deg": 0.1964462526619379,
-            "lat_g_mae": 0.08270897432125592,
-            "ua_direction_accuracy": 0.6875
+            "ua_mae_deg": 0.19818164907131208,
+            "lat_g_mae": 0.08273869793828861,
+            "ua_direction_accuracy": 0.65625
           },
           "without": {
             "pairs": 128,
-            "ua_mae_deg": 0.19583447039998214,
-            "lat_g_mae": 0.08207097789881199,
-            "ua_direction_accuracy": 0.6953125
+            "ua_mae_deg": 0.19796424411825733,
+            "lat_g_mae": 0.08244231636557457,
+            "ua_direction_accuracy": 0.671875
           }
         },
         {
           "term": "Diff",
           "with": {
             "pairs": 128,
-            "ua_mae_deg": 0.1964462526619379,
-            "lat_g_mae": 0.08270897432125592,
-            "ua_direction_accuracy": 0.6875
+            "ua_mae_deg": 0.19818164907131208,
+            "lat_g_mae": 0.08273869793828861,
+            "ua_direction_accuracy": 0.65625
           },
           "without": {
             "pairs": 128,
-            "ua_mae_deg": 0.19899839139001546,
-            "lat_g_mae": 0.08263442331938976,
-            "ua_direction_accuracy": 0.671875
+            "ua_mae_deg": 0.20069916199748558,
+            "lat_g_mae": 0.0823295808709883,
+            "ua_direction_accuracy": 0.609375
           }
         },
         {
           "term": "LongitudinalTransfer",
           "with": {
             "pairs": 128,
-            "ua_mae_deg": 0.1964462526619379,
-            "lat_g_mae": 0.08270897432125592,
-            "ua_direction_accuracy": 0.6875
+            "ua_mae_deg": 0.19818164907131208,
+            "lat_g_mae": 0.08273869793828861,
+            "ua_direction_accuracy": 0.65625
           },
           "without": {
             "pairs": 128,
-            "ua_mae_deg": 0.19344992453809207,
-            "lat_g_mae": 0.08259461795619619,
-            "ua_direction_accuracy": 0.640625
+            "ua_mae_deg": 0.19604130548179616,
+            "lat_g_mae": 0.08122580870955116,
+            "ua_direction_accuracy": 0.625
           }
         },
         {
           "term": "FrictionCircle",
           "with": {
             "pairs": 128,
-            "ua_mae_deg": 0.1964462526619379,
-            "lat_g_mae": 0.08270897432125592,
-            "ua_direction_accuracy": 0.6875
+            "ua_mae_deg": 0.19818164907131208,
+            "lat_g_mae": 0.08273869793828861,
+            "ua_direction_accuracy": 0.65625
           },
           "without": {
             "pairs": 128,
-            "ua_mae_deg": 0.19409327323956094,
-            "lat_g_mae": 0.076301072590928,
-            "ua_direction_accuracy": 0.671875
+            "ua_mae_deg": 0.1975433721343439,
+            "lat_g_mae": 0.07626982442169118,
+            "ua_direction_accuracy": 0.65625
+          }
+        },
+        {
+          "term": "Tc",
+          "with": {
+            "pairs": 128,
+            "ua_mae_deg": 0.19818164907131208,
+            "lat_g_mae": 0.08273869793828861,
+            "ua_direction_accuracy": 0.65625
+          },
+          "without": {
+            "pairs": 128,
+            "ua_mae_deg": 0.1961258206537855,
+            "lat_g_mae": 0.08221900428097073,
+            "ua_direction_accuracy": 0.703125
           }
         }
       ],
@@ -185,121 +207,143 @@
           0.6
         ],
         "drive_front_share": 0.0,
-        "mu_nominal": 1.5050000000000001,
+        "mu_nominal": 1.3900000000000003,
         "fz_ref": 3000.0,
-        "load_sensitivity": 0.154,
-        "aero_cl_a": 2.1262499999999998,
+        "load_sensitivity": 0.1948,
+        "aero_cl_a": 1.89,
         "aero_wing_span": 0.25,
-        "aero_front_base": 0.35,
+        "aero_front_base": 0.436,
         "aero_rake_gain": 0.1,
         "aero_wing_balance_gain": -0.08,
+        "aero_drag_wing_span": 0.18,
+        "aero_drag_front_wing_span": 0.06,
+        "aero_drag_rake_gain": 0.05,
         "understeer_gain_deg": 0.5,
-        "diff_gain_deg": 0.5
+        "diff_gain_deg": 0.5,
+        "tc_map_gain_deg": 0.037500000000000006,
+        "tc_cut_gain_deg": 0.2175,
+        "tc_slip_gain_deg": 0.0
       },
       "terms": {
         "load_sensitivity": true,
-        "aero_balance": false,
+        "aero_balance": true,
         "diff": false,
         "longitudinal_transfer": true,
-        "friction_circle": false
+        "friction_circle": false,
+        "tc": true
       },
       "lambda": 0.03,
       "no_change": {
         "pairs": 29,
-        "ua_mae_deg": 0.1534378112532511,
+        "ua_mae_deg": 0.15326545142522754,
         "lat_g_mae": 0.05783278287941083,
         "ua_direction_accuracy": 0.4827586206896552
       },
       "baseline": {
         "pairs": 29,
-        "ua_mae_deg": 0.220215288435604,
+        "ua_mae_deg": 0.2270351484483761,
         "lat_g_mae": 0.07751945945151484,
         "ua_direction_accuracy": 0.3793103448275862
       },
       "calibrated": {
         "pairs": 29,
-        "ua_mae_deg": 0.17206162400272104,
-        "lat_g_mae": 0.062325151051018324,
-        "ua_direction_accuracy": 0.5862068965517241
+        "ua_mae_deg": 0.17173986346073375,
+        "lat_g_mae": 0.06270723397920411,
+        "ua_direction_accuracy": 0.6206896551724138
       },
       "ablations": [
         {
           "term": "AeroBalance",
           "with": {
             "pairs": 29,
-            "ua_mae_deg": 0.17204680166520978,
-            "lat_g_mae": 0.06899046786163475,
-            "ua_direction_accuracy": 0.6551724137931034
+            "ua_mae_deg": 0.17413550792273916,
+            "lat_g_mae": 0.06802230277994081,
+            "ua_direction_accuracy": 0.5517241379310345
           },
           "without": {
             "pairs": 29,
-            "ua_mae_deg": 0.1711777780558862,
-            "lat_g_mae": 0.06906303525965125,
-            "ua_direction_accuracy": 0.6206896551724138
+            "ua_mae_deg": 0.17237688635759213,
+            "lat_g_mae": 0.06902770744863215,
+            "ua_direction_accuracy": 0.5517241379310345
           }
         },
         {
           "term": "Diff",
           "with": {
             "pairs": 29,
-            "ua_mae_deg": 0.17204680166520978,
-            "lat_g_mae": 0.06899046786163475,
-            "ua_direction_accuracy": 0.6551724137931034
+            "ua_mae_deg": 0.17413550792273916,
+            "lat_g_mae": 0.06802230277994081,
+            "ua_direction_accuracy": 0.5517241379310345
           },
           "without": {
             "pairs": 29,
-            "ua_mae_deg": 0.17148507163035584,
-            "lat_g_mae": 0.06906158331762154,
-            "ua_direction_accuracy": 0.6551724137931034
+            "ua_mae_deg": 0.17346070286217335,
+            "lat_g_mae": 0.06802230277994081,
+            "ua_direction_accuracy": 0.5517241379310345
           }
         },
         {
           "term": "LongitudinalTransfer",
           "with": {
             "pairs": 29,
-            "ua_mae_deg": 0.17204680166520978,
-            "lat_g_mae": 0.06899046786163475,
-            "ua_direction_accuracy": 0.6551724137931034
+            "ua_mae_deg": 0.17413550792273916,
+            "lat_g_mae": 0.06802230277994081,
+            "ua_direction_accuracy": 0.5517241379310345
           },
           "without": {
             "pairs": 29,
-            "ua_mae_deg": 0.17378973932388353,
-            "lat_g_mae": 0.07026375654094666,
-            "ua_direction_accuracy": 0.6551724137931034
+            "ua_mae_deg": 0.17571879788104816,
+            "lat_g_mae": 0.07028831360967303,
+            "ua_direction_accuracy": 0.5517241379310345
           }
         },
         {
           "term": "FrictionCircle",
           "with": {
             "pairs": 29,
-            "ua_mae_deg": 0.17204680166520978,
-            "lat_g_mae": 0.06899046786163475,
-            "ua_direction_accuracy": 0.6551724137931034
+            "ua_mae_deg": 0.17413550792273916,
+            "lat_g_mae": 0.06802230277994081,
+            "ua_direction_accuracy": 0.5517241379310345
           },
           "without": {
             "pairs": 29,
-            "ua_mae_deg": 0.17067239993342753,
+            "ua_mae_deg": 0.17173986346073375,
             "lat_g_mae": 0.06270723397920411,
             "ua_direction_accuracy": 0.6206896551724138
+          }
+        },
+        {
+          "term": "Tc",
+          "with": {
+            "pairs": 29,
+            "ua_mae_deg": 0.17413550792273916,
+            "lat_g_mae": 0.06802230277994081,
+            "ua_direction_accuracy": 0.5517241379310345
+          },
+          "without": {
+            "pairs": 29,
+            "ua_mae_deg": 0.17279858972070627,
+            "lat_g_mae": 0.06898154904284665,
+            "ua_direction_accuracy": 0.6551724137931034
           }
         }
       ],
       "corner_speed": {
         "pairs": 9,
-        "mae": 0.036585554970627494,
+        "mae": 0.03844121711127643,
         "no_change_mae": 0.04087707547354207,
-        "direction_accuracy": 0.8888888888888888
+        "direction_accuracy": 0.5555555555555556
       },
       "traction": {
         "pairs": 6,
-        "mae": 0.19283996519256844,
+        "mae": 0.02132485477450451,
         "no_change_mae": 0.02132485477450451,
-        "direction_accuracy": 0.5
+        "direction_accuracy": 0.0
       },
       "pinned": [
         "understeer_gain_deg",
         "cg_height_m",
-        "aero_front_base"
+        "tc_slip_gain_deg"
       ]
     },
     "Hyper": {
@@ -346,32 +390,39 @@
         "aero_front_base": 0.435,
         "aero_rake_gain": 0.1,
         "aero_wing_balance_gain": -0.06,
+        "aero_drag_wing_span": 0.15,
+        "aero_drag_front_wing_span": 0.05,
+        "aero_drag_rake_gain": 0.04,
         "understeer_gain_deg": 5.2875,
-        "diff_gain_deg": 0.5
+        "diff_gain_deg": 0.5,
+        "tc_map_gain_deg": 0.3,
+        "tc_cut_gain_deg": 0.3,
+        "tc_slip_gain_deg": 0.3
       },
       "terms": {
         "load_sensitivity": true,
         "aero_balance": true,
         "diff": false,
         "longitudinal_transfer": true,
-        "friction_circle": true
+        "friction_circle": true,
+        "tc": false
       },
       "lambda": 1.0,
       "no_change": {
         "pairs": 17,
-        "ua_mae_deg": 0.2111564443821636,
+        "ua_mae_deg": 0.20947679852917517,
         "lat_g_mae": 0.16618251082491264,
-        "ua_direction_accuracy": 0.17647058823529413
+        "ua_direction_accuracy": 0.23529411764705882
       },
       "baseline": {
         "pairs": 17,
-        "ua_mae_deg": 0.19317429203437075,
+        "ua_mae_deg": 0.20053353061390689,
         "lat_g_mae": 0.13110940839267893,
-        "ua_direction_accuracy": 0.7058823529411765
+        "ua_direction_accuracy": 0.6470588235294118
       },
       "calibrated": {
         "pairs": 17,
-        "ua_mae_deg": 0.18674092998384387,
+        "ua_mae_deg": 0.18528640389002635,
         "lat_g_mae": 0.1311093319767964,
         "ua_direction_accuracy": 0.8235294117647058
       },
@@ -380,44 +431,44 @@
           "term": "AeroBalance",
           "with": {
             "pairs": 17,
-            "ua_mae_deg": 0.1925079426712718,
-            "lat_g_mae": 0.1311093319767964,
-            "ua_direction_accuracy": 0.7647058823529411
+            "ua_mae_deg": 0.19830244619836854,
+            "lat_g_mae": 0.13118315328506583,
+            "ua_direction_accuracy": 0.7058823529411765
           },
           "without": {
             "pairs": 17,
-            "ua_mae_deg": 0.19980042060804556,
+            "ua_mae_deg": 0.2149418414359915,
             "lat_g_mae": 0.1368513304644024,
-            "ua_direction_accuracy": 0.5294117647058824
+            "ua_direction_accuracy": 0.47058823529411764
           }
         },
         {
           "term": "Diff",
           "with": {
             "pairs": 17,
-            "ua_mae_deg": 0.1925079426712718,
-            "lat_g_mae": 0.1311093319767964,
-            "ua_direction_accuracy": 0.7647058823529411
+            "ua_mae_deg": 0.19830244619836854,
+            "lat_g_mae": 0.13118315328506583,
+            "ua_direction_accuracy": 0.7058823529411765
           },
           "without": {
             "pairs": 17,
-            "ua_mae_deg": 0.18674092998384387,
-            "lat_g_mae": 0.1311093319767964,
-            "ua_direction_accuracy": 0.8235294117647058
+            "ua_mae_deg": 0.1925354335109406,
+            "lat_g_mae": 0.13118315328506583,
+            "ua_direction_accuracy": 0.7647058823529411
           }
         },
         {
           "term": "LongitudinalTransfer",
           "with": {
             "pairs": 17,
-            "ua_mae_deg": 0.1925079426712718,
-            "lat_g_mae": 0.1311093319767964,
-            "ua_direction_accuracy": 0.7647058823529411
+            "ua_mae_deg": 0.19830244619836854,
+            "lat_g_mae": 0.13118315328506583,
+            "ua_direction_accuracy": 0.7058823529411765
           },
           "without": {
             "pairs": 17,
-            "ua_mae_deg": 0.1924143279061808,
-            "lat_g_mae": 0.14024790813243418,
+            "ua_mae_deg": 0.20092268173312067,
+            "lat_g_mae": 0.13998207435663723,
             "ua_direction_accuracy": 0.6470588235294118
           }
         },
@@ -425,15 +476,30 @@
           "term": "FrictionCircle",
           "with": {
             "pairs": 17,
-            "ua_mae_deg": 0.1925079426712718,
-            "lat_g_mae": 0.1311093319767964,
-            "ua_direction_accuracy": 0.7647058823529411
+            "ua_mae_deg": 0.19830244619836854,
+            "lat_g_mae": 0.13118315328506583,
+            "ua_direction_accuracy": 0.7058823529411765
           },
           "without": {
             "pairs": 17,
-            "ua_mae_deg": 0.2101942568904917,
+            "ua_mae_deg": 0.21696633522808506,
             "lat_g_mae": 0.1310876435332902,
             "ua_direction_accuracy": 0.5882352941176471
+          }
+        },
+        {
+          "term": "Tc",
+          "with": {
+            "pairs": 17,
+            "ua_mae_deg": 0.19830244619836854,
+            "lat_g_mae": 0.13118315328506583,
+            "ua_direction_accuracy": 0.7058823529411765
+          },
+          "without": {
+            "pairs": 17,
+            "ua_mae_deg": 0.19105341657745425,
+            "lat_g_mae": 0.1311093319767964,
+            "ua_direction_accuracy": 0.7647058823529411
           }
         }
       ],
@@ -497,78 +563,85 @@
         "aero_front_base": 0.44,
         "aero_rake_gain": 0.08,
         "aero_wing_balance_gain": -0.06,
-        "understeer_gain_deg": 2.8375,
-        "diff_gain_deg": 0.7000000000000001
+        "aero_drag_wing_span": 0.16,
+        "aero_drag_front_wing_span": 0.05,
+        "aero_drag_rake_gain": 0.04,
+        "understeer_gain_deg": 3.125,
+        "diff_gain_deg": 0.7000000000000001,
+        "tc_map_gain_deg": 0.3,
+        "tc_cut_gain_deg": 0.3,
+        "tc_slip_gain_deg": 0.3
       },
       "terms": {
         "load_sensitivity": true,
         "aero_balance": false,
         "diff": true,
         "longitudinal_transfer": false,
-        "friction_circle": false
+        "friction_circle": false,
+        "tc": false
       },
       "lambda": 1.0,
       "no_change": {
         "pairs": 17,
-        "ua_mae_deg": 0.20685501615590315,
+        "ua_mae_deg": 0.20408645259515945,
         "lat_g_mae": 0.0549959938376973,
         "ua_direction_accuracy": 0.23529411764705882
       },
       "baseline": {
         "pairs": 17,
-        "ua_mae_deg": 0.19865957847590177,
+        "ua_mae_deg": 0.2182956203861534,
         "lat_g_mae": 0.09574875718079542,
-        "ua_direction_accuracy": 0.7647058823529411
+        "ua_direction_accuracy": 0.6470588235294118
       },
       "calibrated": {
         "pairs": 17,
-        "ua_mae_deg": 0.17102350351830356,
-        "lat_g_mae": 0.05393328474230931,
-        "ua_direction_accuracy": 0.7647058823529411
+        "ua_mae_deg": 0.17045295297413243,
+        "lat_g_mae": 0.054013770128134186,
+        "ua_direction_accuracy": 0.8235294117647058
       },
       "ablations": [
         {
           "term": "AeroBalance",
           "with": {
             "pairs": 17,
-            "ua_mae_deg": 0.18129942593251225,
-            "lat_g_mae": 0.08049615421573802,
-            "ua_direction_accuracy": 0.7647058823529411
+            "ua_mae_deg": 0.18507524791792562,
+            "lat_g_mae": 0.08094060410625556,
+            "ua_direction_accuracy": 0.7058823529411765
           },
           "without": {
             "pairs": 17,
-            "ua_mae_deg": 0.18200794675476578,
-            "lat_g_mae": 0.07987096164045908,
-            "ua_direction_accuracy": 0.7647058823529411
+            "ua_mae_deg": 0.18010167952687242,
+            "lat_g_mae": 0.08138321131950882,
+            "ua_direction_accuracy": 0.7058823529411765
           }
         },
         {
           "term": "Diff",
           "with": {
             "pairs": 17,
-            "ua_mae_deg": 0.18129942593251225,
-            "lat_g_mae": 0.08049615421573802,
-            "ua_direction_accuracy": 0.7647058823529411
+            "ua_mae_deg": 0.18507524791792562,
+            "lat_g_mae": 0.08094060410625556,
+            "ua_direction_accuracy": 0.7058823529411765
           },
           "without": {
             "pairs": 17,
-            "ua_mae_deg": 0.19549443314270987,
-            "lat_g_mae": 0.08022509004703995,
-            "ua_direction_accuracy": 0.8235294117647058
+            "ua_mae_deg": 0.19131130254399045,
+            "lat_g_mae": 0.08181603774220327,
+            "ua_direction_accuracy": 0.6470588235294118
           }
         },
         {
           "term": "LongitudinalTransfer",
           "with": {
             "pairs": 17,
-            "ua_mae_deg": 0.18129942593251225,
-            "lat_g_mae": 0.08049615421573802,
-            "ua_direction_accuracy": 0.7647058823529411
+            "ua_mae_deg": 0.18507524791792562,
+            "lat_g_mae": 0.08094060410625556,
+            "ua_direction_accuracy": 0.7058823529411765
           },
           "without": {
             "pairs": 17,
-            "ua_mae_deg": 0.17298779193026848,
-            "lat_g_mae": 0.08272880163720889,
+            "ua_mae_deg": 0.179123438849763,
+            "lat_g_mae": 0.08148390321516039,
             "ua_direction_accuracy": 0.8235294117647058
           }
         },
@@ -576,15 +649,30 @@
           "term": "FrictionCircle",
           "with": {
             "pairs": 17,
-            "ua_mae_deg": 0.18129942593251225,
-            "lat_g_mae": 0.08049615421573802,
-            "ua_direction_accuracy": 0.7647058823529411
+            "ua_mae_deg": 0.18507524791792562,
+            "lat_g_mae": 0.08094060410625556,
+            "ua_direction_accuracy": 0.7058823529411765
           },
           "without": {
             "pairs": 17,
-            "ua_mae_deg": 0.17782594280903521,
-            "lat_g_mae": 0.06315550198569805,
-            "ua_direction_accuracy": 0.7647058823529411
+            "ua_mae_deg": 0.17861178192958094,
+            "lat_g_mae": 0.06311496666663909,
+            "ua_direction_accuracy": 0.7058823529411765
+          }
+        },
+        {
+          "term": "Tc",
+          "with": {
+            "pairs": 17,
+            "ua_mae_deg": 0.18507524791792562,
+            "lat_g_mae": 0.08094060410625556,
+            "ua_direction_accuracy": 0.7058823529411765
+          },
+          "without": {
+            "pairs": 17,
+            "ua_mae_deg": 0.18042459565482435,
+            "lat_g_mae": 0.08072117369499844,
+            "ua_direction_accuracy": 0.7058823529411765
           }
         }
       ],
@@ -638,114 +726,136 @@
           0.62
         ],
         "drive_front_share": 0.0,
-        "mu_nominal": 1.4900000000000004,
+        "mu_nominal": 1.4350000000000003,
         "fz_ref": 3300.0,
-        "load_sensitivity": 0.14600000000000002,
-        "aero_cl_a": 0.9262499999999999,
+        "load_sensitivity": 0.11120000000000002,
+        "aero_cl_a": 0.95,
         "aero_wing_span": 0.3,
-        "aero_front_base": 0.435,
+        "aero_front_base": 0.44,
         "aero_rake_gain": 0.08,
         "aero_wing_balance_gain": -0.06,
-        "understeer_gain_deg": 1.7075,
-        "diff_gain_deg": 0.65
+        "aero_drag_wing_span": 0.16,
+        "aero_drag_front_wing_span": 0.05,
+        "aero_drag_rake_gain": 0.04,
+        "understeer_gain_deg": 3.125,
+        "diff_gain_deg": 0.65,
+        "tc_map_gain_deg": 0.3,
+        "tc_cut_gain_deg": 0.3,
+        "tc_slip_gain_deg": 0.3
       },
       "terms": {
         "load_sensitivity": true,
         "aero_balance": false,
         "diff": false,
         "longitudinal_transfer": true,
-        "friction_circle": false
+        "friction_circle": false,
+        "tc": true
       },
-      "lambda": 0.1,
+      "lambda": 1.0,
       "no_change": {
         "pairs": 22,
-        "ua_mae_deg": 0.127610266534478,
+        "ua_mae_deg": 0.1269147496699646,
         "lat_g_mae": 0.07800750113624134,
         "ua_direction_accuracy": 0.4090909090909091
       },
       "baseline": {
         "pairs": 22,
-        "ua_mae_deg": 0.1224111494142775,
+        "ua_mae_deg": 0.11739266216478397,
         "lat_g_mae": 0.08922976658025548,
-        "ua_direction_accuracy": 0.7727272727272727
+        "ua_direction_accuracy": 0.6818181818181818
       },
       "calibrated": {
         "pairs": 22,
-        "ua_mae_deg": 0.13408300568837675,
-        "lat_g_mae": 0.08713140647226181,
-        "ua_direction_accuracy": 0.6818181818181818
+        "ua_mae_deg": 0.12261148106781793,
+        "lat_g_mae": 0.08845124591359035,
+        "ua_direction_accuracy": 0.6363636363636364
       },
       "ablations": [
         {
           "term": "AeroBalance",
           "with": {
             "pairs": 22,
-            "ua_mae_deg": 0.1230107986932037,
+            "ua_mae_deg": 0.11770951063422924,
             "lat_g_mae": 0.0914568307307695,
-            "ua_direction_accuracy": 0.7727272727272727
+            "ua_direction_accuracy": 0.6818181818181818
           },
           "without": {
             "pairs": 22,
-            "ua_mae_deg": 0.12301888882787461,
+            "ua_mae_deg": 0.1178200536009916,
             "lat_g_mae": 0.09150164332431726,
-            "ua_direction_accuracy": 0.7727272727272727
+            "ua_direction_accuracy": 0.6818181818181818
           }
         },
         {
           "term": "Diff",
           "with": {
             "pairs": 22,
-            "ua_mae_deg": 0.1230107986932037,
+            "ua_mae_deg": 0.11770951063422924,
             "lat_g_mae": 0.0914568307307695,
-            "ua_direction_accuracy": 0.7727272727272727
+            "ua_direction_accuracy": 0.6818181818181818
           },
           "without": {
             "pairs": 22,
-            "ua_mae_deg": 0.1230107986932037,
+            "ua_mae_deg": 0.11770951063422928,
             "lat_g_mae": 0.0914568307307695,
-            "ua_direction_accuracy": 0.7727272727272727
+            "ua_direction_accuracy": 0.6818181818181818
           }
         },
         {
           "term": "LongitudinalTransfer",
           "with": {
             "pairs": 22,
-            "ua_mae_deg": 0.1230107986932037,
+            "ua_mae_deg": 0.11770951063422924,
             "lat_g_mae": 0.0914568307307695,
-            "ua_direction_accuracy": 0.7727272727272727
+            "ua_direction_accuracy": 0.6818181818181818
           },
           "without": {
             "pairs": 22,
-            "ua_mae_deg": 0.13580775606191808,
-            "lat_g_mae": 0.10196123275867724,
-            "ua_direction_accuracy": 0.5454545454545454
+            "ua_mae_deg": 0.1340234713800779,
+            "lat_g_mae": 0.10192221774456457,
+            "ua_direction_accuracy": 0.5
           }
         },
         {
           "term": "FrictionCircle",
           "with": {
             "pairs": 22,
-            "ua_mae_deg": 0.1230107986932037,
+            "ua_mae_deg": 0.11770951063422924,
             "lat_g_mae": 0.0914568307307695,
-            "ua_direction_accuracy": 0.7727272727272727
+            "ua_direction_accuracy": 0.6818181818181818
           },
           "without": {
             "pairs": 22,
-            "ua_mae_deg": 0.13245727646472946,
-            "lat_g_mae": 0.0881072271442705,
+            "ua_mae_deg": 0.12253638510170592,
+            "lat_g_mae": 0.08827984953883085,
+            "ua_direction_accuracy": 0.6363636363636364
+          }
+        },
+        {
+          "term": "Tc",
+          "with": {
+            "pairs": 22,
+            "ua_mae_deg": 0.11770951063422924,
+            "lat_g_mae": 0.0914568307307695,
             "ua_direction_accuracy": 0.6818181818181818
+          },
+          "without": {
+            "pairs": 22,
+            "ua_mae_deg": 0.12120528270431997,
+            "lat_g_mae": 0.0914568307307695,
+            "ua_direction_accuracy": 0.7727272727272727
           }
         }
       ],
       "corner_speed": {
         "pairs": 3,
-        "mae": 0.116898516652713,
+        "mae": 0.11706268362053589,
         "no_change_mae": 0.12026187530350707,
         "direction_accuracy": 0.3333333333333333
       },
       "traction": {
         "pairs": 5,
-        "mae": 0.18640392235485195,
+        "mae": 0.18135659670346324,
         "no_change_mae": 0.021809299242137682,
         "direction_accuracy": 0.0
       },
@@ -756,7 +866,7 @@
       "params": {
         "mass_kg": 1320.0,
         "static_front_weight": 0.48,
-        "cg_height_m": 0.406,
+        "cg_height_m": 0.386,
         "wheelbase_m": 2.65,
         "track_width": {
           "front": 1.66,
@@ -787,71 +897,78 @@
           0.62
         ],
         "drive_front_share": 0.0,
-        "mu_nominal": 1.4600000000000002,
+        "mu_nominal": 1.4350000000000003,
         "fz_ref": 3300.0,
-        "load_sensitivity": 0.1184,
-        "aero_cl_a": 0.9262499999999999,
+        "load_sensitivity": 0.10520000000000002,
+        "aero_cl_a": 0.95,
         "aero_wing_span": 0.3,
         "aero_front_base": 0.44,
         "aero_rake_gain": 0.08,
         "aero_wing_balance_gain": -0.06,
-        "understeer_gain_deg": 2.55,
-        "diff_gain_deg": 0.65
+        "aero_drag_wing_span": 0.16,
+        "aero_drag_front_wing_span": 0.05,
+        "aero_drag_rake_gain": 0.04,
+        "understeer_gain_deg": 3.125,
+        "diff_gain_deg": 0.65,
+        "tc_map_gain_deg": 0.3,
+        "tc_cut_gain_deg": 0.3,
+        "tc_slip_gain_deg": 0.3
       },
       "terms": {
         "load_sensitivity": true,
         "aero_balance": false,
         "diff": false,
         "longitudinal_transfer": false,
-        "friction_circle": false
+        "friction_circle": false,
+        "tc": true
       },
-      "lambda": 0.1,
+      "lambda": 1.0,
       "no_change": {
         "pairs": 20,
-        "ua_mae_deg": 0.23187267359219774,
+        "ua_mae_deg": 0.22963841872820828,
         "lat_g_mae": 0.06227336755538501,
-        "ua_direction_accuracy": 0.4
+        "ua_direction_accuracy": 0.35
       },
       "baseline": {
         "pairs": 20,
-        "ua_mae_deg": 0.2522154300739356,
+        "ua_mae_deg": 0.2561813773198153,
         "lat_g_mae": 0.07351011608459929,
-        "ua_direction_accuracy": 0.75
+        "ua_direction_accuracy": 0.7
       },
       "calibrated": {
         "pairs": 20,
-        "ua_mae_deg": 0.22402974870489833,
-        "lat_g_mae": 0.061900396661677314,
-        "ua_direction_accuracy": 0.75
+        "ua_mae_deg": 0.2252041794182435,
+        "lat_g_mae": 0.06221523593866901,
+        "ua_direction_accuracy": 0.7
       },
       "ablations": [
         {
           "term": "AeroBalance",
           "with": {
             "pairs": 20,
-            "ua_mae_deg": 0.251084298731992,
-            "lat_g_mae": 0.07230001983346061,
+            "ua_mae_deg": 0.24914106197661817,
+            "lat_g_mae": 0.07293840931086022,
             "ua_direction_accuracy": 0.8
           },
           "without": {
             "pairs": 20,
-            "ua_mae_deg": 0.25218677420935287,
-            "lat_g_mae": 0.07164729565895948,
-            "ua_direction_accuracy": 0.65
+            "ua_mae_deg": 0.25203991939994647,
+            "lat_g_mae": 0.07176761102229735,
+            "ua_direction_accuracy": 0.6
           }
         },
         {
           "term": "Diff",
           "with": {
             "pairs": 20,
-            "ua_mae_deg": 0.251084298731992,
-            "lat_g_mae": 0.07230001983346061,
+            "ua_mae_deg": 0.24914106197661817,
+            "lat_g_mae": 0.07293840931086022,
             "ua_direction_accuracy": 0.8
           },
           "without": {
             "pairs": 20,
-            "ua_mae_deg": 0.23207179873199202,
-            "lat_g_mae": 0.07230001983346061,
+            "ua_mae_deg": 0.23012856197661818,
+            "lat_g_mae": 0.07293840931086022,
             "ua_direction_accuracy": 0.8
           }
         },
@@ -859,42 +976,57 @@
           "term": "LongitudinalTransfer",
           "with": {
             "pairs": 20,
-            "ua_mae_deg": 0.251084298731992,
-            "lat_g_mae": 0.07230001983346061,
+            "ua_mae_deg": 0.24914106197661817,
+            "lat_g_mae": 0.07293840931086022,
             "ua_direction_accuracy": 0.8
           },
           "without": {
             "pairs": 20,
-            "ua_mae_deg": 0.22725429511589712,
-            "lat_g_mae": 0.07984536751061835,
-            "ua_direction_accuracy": 0.8
+            "ua_mae_deg": 0.22475405001371435,
+            "lat_g_mae": 0.08074300694729754,
+            "ua_direction_accuracy": 0.75
           }
         },
         {
           "term": "FrictionCircle",
           "with": {
             "pairs": 20,
-            "ua_mae_deg": 0.251084298731992,
-            "lat_g_mae": 0.07230001983346061,
+            "ua_mae_deg": 0.24914106197661817,
+            "lat_g_mae": 0.07293840931086022,
             "ua_direction_accuracy": 0.8
           },
           "without": {
             "pairs": 20,
-            "ua_mae_deg": 0.2508067603156575,
-            "lat_g_mae": 0.06172741711534043,
+            "ua_mae_deg": 0.25717669533872106,
+            "lat_g_mae": 0.06374085515300267,
+            "ua_direction_accuracy": 0.7
+          }
+        },
+        {
+          "term": "Tc",
+          "with": {
+            "pairs": 20,
+            "ua_mae_deg": 0.24914106197661817,
+            "lat_g_mae": 0.07293840931086022,
+            "ua_direction_accuracy": 0.8
+          },
+          "without": {
+            "pairs": 20,
+            "ua_mae_deg": 0.25381618610867385,
+            "lat_g_mae": 0.07292624212487556,
             "ua_direction_accuracy": 0.75
           }
         }
       ],
       "corner_speed": {
         "pairs": 6,
-        "mae": 0.04737918681399789,
+        "mae": 0.04712591236549698,
         "no_change_mae": 0.048341986659949134,
-        "direction_accuracy": 0.6666666666666666
+        "direction_accuracy": 0.8333333333333334
       },
       "traction": {
         "pairs": 3,
-        "mae": 0.05318471470965181,
+        "mae": 0.03285982999304141,
         "no_change_mae": 0.02521889462196225,
         "direction_accuracy": 0.3333333333333333
       },
@@ -936,71 +1068,78 @@
           0.6
         ],
         "drive_front_share": 0.0,
-        "mu_nominal": 1.5050000000000001,
+        "mu_nominal": 1.3650000000000004,
         "fz_ref": 3000.0,
-        "load_sensitivity": 0.154,
-        "aero_cl_a": 2.1262499999999998,
+        "load_sensitivity": 0.20199999999999999,
+        "aero_cl_a": 1.89,
         "aero_wing_span": 0.25,
-        "aero_front_base": 0.35,
+        "aero_front_base": 0.441,
         "aero_rake_gain": 0.1,
         "aero_wing_balance_gain": -0.08,
+        "aero_drag_wing_span": 0.18,
+        "aero_drag_front_wing_span": 0.06,
+        "aero_drag_rake_gain": 0.05,
         "understeer_gain_deg": 0.5,
-        "diff_gain_deg": 0.5
+        "diff_gain_deg": 0.5,
+        "tc_map_gain_deg": 0.037500000000000006,
+        "tc_cut_gain_deg": 0.2175,
+        "tc_slip_gain_deg": 0.0
       },
       "terms": {
         "load_sensitivity": true,
         "aero_balance": false,
         "diff": false,
         "longitudinal_transfer": true,
-        "friction_circle": false
+        "friction_circle": false,
+        "tc": false
       },
-      "lambda": 1.0,
+      "lambda": 0.3,
       "no_change": {
         "pairs": 29,
-        "ua_mae_deg": 0.1534378112532511,
+        "ua_mae_deg": 0.15326545142522754,
         "lat_g_mae": 0.05783278287941083,
         "ua_direction_accuracy": 0.4827586206896552
       },
       "baseline": {
         "pairs": 29,
-        "ua_mae_deg": 0.18838246265873956,
-        "lat_g_mae": 0.06814812125600772,
-        "ua_direction_accuracy": 0.4482758620689655
+        "ua_mae_deg": 0.1889757546984768,
+        "lat_g_mae": 0.06936299533744417,
+        "ua_direction_accuracy": 0.4827586206896552
       },
       "calibrated": {
         "pairs": 29,
-        "ua_mae_deg": 0.17034255760040867,
-        "lat_g_mae": 0.0589555363648167,
-        "ua_direction_accuracy": 0.5862068965517241
+        "ua_mae_deg": 0.17014215083445616,
+        "lat_g_mae": 0.06031105582792243,
+        "ua_direction_accuracy": 0.6206896551724138
       },
       "ablations": [
         {
           "term": "AeroBalance",
           "with": {
             "pairs": 29,
-            "ua_mae_deg": 0.16950453039861912,
-            "lat_g_mae": 0.0648040248331787,
+            "ua_mae_deg": 0.16970324932039454,
+            "lat_g_mae": 0.06916721558577422,
             "ua_direction_accuracy": 0.6206896551724138
           },
           "without": {
             "pairs": 29,
-            "ua_mae_deg": 0.16976600993298968,
-            "lat_g_mae": 0.06411224011328708,
-            "ua_direction_accuracy": 0.6206896551724138
+            "ua_mae_deg": 0.16962514707123816,
+            "lat_g_mae": 0.06786750861199792,
+            "ua_direction_accuracy": 0.5862068965517241
           }
         },
         {
           "term": "Diff",
           "with": {
             "pairs": 29,
-            "ua_mae_deg": 0.16950453039861912,
-            "lat_g_mae": 0.0648040248331787,
+            "ua_mae_deg": 0.16970324932039454,
+            "lat_g_mae": 0.06916721558577422,
             "ua_direction_accuracy": 0.6206896551724138
           },
           "without": {
             "pairs": 29,
-            "ua_mae_deg": 0.16950453039861912,
-            "lat_g_mae": 0.0648040248331787,
+            "ua_mae_deg": 0.16970324932039454,
+            "lat_g_mae": 0.06916721558577422,
             "ua_direction_accuracy": 0.6206896551724138
           }
         },
@@ -1008,14 +1147,14 @@
           "term": "LongitudinalTransfer",
           "with": {
             "pairs": 29,
-            "ua_mae_deg": 0.16950453039861912,
-            "lat_g_mae": 0.0648040248331787,
+            "ua_mae_deg": 0.16970324932039454,
+            "lat_g_mae": 0.06916721558577422,
             "ua_direction_accuracy": 0.6206896551724138
           },
           "without": {
             "pairs": 29,
-            "ua_mae_deg": 0.16891374629875944,
-            "lat_g_mae": 0.07085208577604436,
+            "ua_mae_deg": 0.16969787918365167,
+            "lat_g_mae": 0.07189823592007015,
             "ua_direction_accuracy": 0.5862068965517241
           }
         },
@@ -1023,34 +1162,49 @@
           "term": "FrictionCircle",
           "with": {
             "pairs": 29,
-            "ua_mae_deg": 0.16950453039861912,
-            "lat_g_mae": 0.0648040248331787,
+            "ua_mae_deg": 0.16970324932039454,
+            "lat_g_mae": 0.06916721558577422,
             "ua_direction_accuracy": 0.6206896551724138
           },
           "without": {
             "pairs": 29,
-            "ua_mae_deg": 0.16978817503386323,
-            "lat_g_mae": 0.05870129715767452,
-            "ua_direction_accuracy": 0.5862068965517241
+            "ua_mae_deg": 0.1702096892554245,
+            "lat_g_mae": 0.059921017473662734,
+            "ua_direction_accuracy": 0.6551724137931034
+          }
+        },
+        {
+          "term": "Tc",
+          "with": {
+            "pairs": 29,
+            "ua_mae_deg": 0.16970324932039454,
+            "lat_g_mae": 0.06916721558577422,
+            "ua_direction_accuracy": 0.6206896551724138
+          },
+          "without": {
+            "pairs": 29,
+            "ua_mae_deg": 0.16923017208594515,
+            "lat_g_mae": 0.06916721558577422,
+            "ua_direction_accuracy": 0.6551724137931034
           }
         }
       ],
       "corner_speed": {
         "pairs": 9,
-        "mae": 0.036585554970627494,
+        "mae": 0.038106933646726654,
         "no_change_mae": 0.04087707547354207,
-        "direction_accuracy": 0.8888888888888888
+        "direction_accuracy": 0.5555555555555556
       },
       "traction": {
         "pairs": 6,
-        "mae": 0.19283996519256844,
+        "mae": 0.02132485477450451,
         "no_change_mae": 0.02132485477450451,
-        "direction_accuracy": 0.5
+        "direction_accuracy": 0.0
       },
       "pinned": [
         "understeer_gain_deg",
         "cg_height_m",
-        "aero_front_base"
+        "tc_slip_gain_deg"
       ]
     },
     "6b630ff63cba95bd": {
@@ -1097,33 +1251,40 @@
         "aero_front_base": 0.44,
         "aero_rake_gain": 0.08,
         "aero_wing_balance_gain": -0.06,
-        "understeer_gain_deg": 2.55,
-        "diff_gain_deg": 0.7000000000000001
+        "aero_drag_wing_span": 0.16,
+        "aero_drag_front_wing_span": 0.05,
+        "aero_drag_rake_gain": 0.04,
+        "understeer_gain_deg": 2.8375,
+        "diff_gain_deg": 0.7000000000000001,
+        "tc_map_gain_deg": 0.3,
+        "tc_cut_gain_deg": 0.3,
+        "tc_slip_gain_deg": 0.3
       },
       "terms": {
         "load_sensitivity": true,
         "aero_balance": false,
         "diff": true,
         "longitudinal_transfer": false,
-        "friction_circle": false
+        "friction_circle": false,
+        "tc": false
       },
       "lambda": 0.3,
       "no_change": {
         "pairs": 54,
-        "ua_mae_deg": 0.20561248383026334,
+        "ua_mae_deg": 0.20922389340024553,
         "lat_g_mae": 0.060611652764159724,
-        "ua_direction_accuracy": 0.35185185185185186
+        "ua_direction_accuracy": 0.3333333333333333
       },
       "baseline": {
         "pairs": 54,
-        "ua_mae_deg": 0.20712701898165212,
+        "ua_mae_deg": 0.21759392744012235,
         "lat_g_mae": 0.062301507625796275,
-        "ua_direction_accuracy": 0.6296296296296297
+        "ua_direction_accuracy": 0.5555555555555556
       },
       "calibrated": {
         "pairs": 54,
-        "ua_mae_deg": 0.19292538874368723,
-        "lat_g_mae": 0.058929652994066446,
+        "ua_mae_deg": 0.19916171898111162,
+        "lat_g_mae": 0.05910538926741783,
         "ua_direction_accuracy": 0.6666666666666666
       },
       "ablations": [
@@ -1131,59 +1292,74 @@
           "term": "AeroBalance",
           "with": {
             "pairs": 54,
-            "ua_mae_deg": 0.19112642767829435,
-            "lat_g_mae": 0.062255677191360055,
-            "ua_direction_accuracy": 0.7037037037037037
+            "ua_mae_deg": 0.19916920776192934,
+            "lat_g_mae": 0.06237481889768925,
+            "ua_direction_accuracy": 0.6481481481481481
           },
           "without": {
             "pairs": 54,
-            "ua_mae_deg": 0.19123169714402902,
-            "lat_g_mae": 0.06219577361274389,
-            "ua_direction_accuracy": 0.6851851851851852
+            "ua_mae_deg": 0.19925375384203323,
+            "lat_g_mae": 0.06206387584534384,
+            "ua_direction_accuracy": 0.6296296296296297
           }
         },
         {
           "term": "Diff",
           "with": {
             "pairs": 54,
-            "ua_mae_deg": 0.19112642767829435,
-            "lat_g_mae": 0.062255677191360055,
-            "ua_direction_accuracy": 0.7037037037037037
+            "ua_mae_deg": 0.19916920776192934,
+            "lat_g_mae": 0.06237481889768925,
+            "ua_direction_accuracy": 0.6481481481481481
           },
           "without": {
             "pairs": 54,
-            "ua_mae_deg": 0.20572983399849917,
-            "lat_g_mae": 0.0624198906025223,
-            "ua_direction_accuracy": 0.6296296296296297
+            "ua_mae_deg": 0.21192439472980948,
+            "lat_g_mae": 0.06237347605808102,
+            "ua_direction_accuracy": 0.5925925925925926
           }
         },
         {
           "term": "LongitudinalTransfer",
           "with": {
             "pairs": 54,
-            "ua_mae_deg": 0.19112642767829435,
-            "lat_g_mae": 0.062255677191360055,
-            "ua_direction_accuracy": 0.7037037037037037
+            "ua_mae_deg": 0.19916920776192934,
+            "lat_g_mae": 0.06237481889768925,
+            "ua_direction_accuracy": 0.6481481481481481
           },
           "without": {
             "pairs": 54,
-            "ua_mae_deg": 0.19273374521146028,
-            "lat_g_mae": 0.05994998471614431,
-            "ua_direction_accuracy": 0.6666666666666666
+            "ua_mae_deg": 0.20095789758860091,
+            "lat_g_mae": 0.06003153905067071,
+            "ua_direction_accuracy": 0.6296296296296297
           }
         },
         {
           "term": "FrictionCircle",
           "with": {
             "pairs": 54,
-            "ua_mae_deg": 0.19112642767829435,
-            "lat_g_mae": 0.062255677191360055,
-            "ua_direction_accuracy": 0.7037037037037037
+            "ua_mae_deg": 0.19916920776192934,
+            "lat_g_mae": 0.06237481889768925,
+            "ua_direction_accuracy": 0.6481481481481481
           },
           "without": {
             "pairs": 54,
-            "ua_mae_deg": 0.1914557813275206,
+            "ua_mae_deg": 0.19952425542319008,
             "lat_g_mae": 0.05890668102833528,
+            "ua_direction_accuracy": 0.6111111111111112
+          }
+        },
+        {
+          "term": "Tc",
+          "with": {
+            "pairs": 54,
+            "ua_mae_deg": 0.19916920776192934,
+            "lat_g_mae": 0.06237481889768925,
+            "ua_direction_accuracy": 0.6481481481481481
+          },
+          "without": {
+            "pairs": 54,
+            "ua_mae_deg": 0.19698061664319522,
+            "lat_g_mae": 0.06237481889768925,
             "ua_direction_accuracy": 0.6666666666666666
           }
         }

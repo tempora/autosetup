@@ -159,6 +159,7 @@ fn cells() -> Vec<CellStats> {
             tc_s: Seconds::ZERO,
             front_push_s: Seconds::new(if phase == CornerPhase::Braking { 0.0 } else { 0.40 }),
             yaw_overshoot_s: Seconds::ZERO,
+            wheelspin: None,
             time_s: Seconds::new(if phase == CornerPhase::Braking { 10.0 } else { 20.0 }),
         })
         .collect()
@@ -888,4 +889,37 @@ mod release_gate {
         assert!(planned > 0, "no flying stint to plan");
         assert!(acting.values().any(|&n| n > 0), "no slider ever changed a proposal: the planner is degenerate");
     }
+}
+
+/* TC through the full planner, every other setting locked: a loose exit with
+   wheelspin gets more intervention, an understeering one less, and without
+   measured wheelspin TC has nothing to act on and stays.  */
+#[test]
+fn tc_adds_intervention_on_a_loose_exit_only_where_the_wheels_spin() {
+    let run = |exit_off: f64, wheelspin: Option<f64>| {
+        let mut case = Case::new();
+        let tc = ["VM_TRACTIONCONTROLMAP", "VM_TRACTIONCONTROLPOWERCUTMAP", "VM_TRACTIONCONTROLSLIPANGLEMAP"].map(|k| (k, param(0, 11, 5)));
+        case.setup.params.extend(setup_from(&tc).params);
+        case.locks = case.setup.params.keys().filter(|k| !k.starts_with("VM_TRACTIONCONTROL")).cloned().collect();
+        for c in &mut case.cells {
+            c.front_push_s = Seconds::ZERO;
+            let (centre, _) = CarClass::Gt3.fast_neutral(c.cell).unwrap_or((c.ua, c.ua));
+            c.ua = centre + Degrees::new(if c.cell.phase == CornerPhase::Exit { exit_off } else { 0.0 });
+            c.wheelspin = wheelspin;
+        }
+        let p = case.run();
+        let moves: Vec<(DimKind, i32)> = p.solution.changes.iter().map(|c| (c.kind, c.to - c.from)).collect();
+        (p, moves)
+    };
+    let tc = |m: &[(DimKind, i32)]| m.iter().filter(|(k, _)| matches!(k, DimKind::TcMap | DimKind::TcCut | DimKind::TcSlip)).map(|(_, d)| *d).collect::<Vec<_>>();
+
+    let (p, loose) = run(-0.4, Some(0.03));
+    assert!(!tc(&loose).is_empty() && tc(&loose).iter().all(|&d| d > 0), "loose exit: {loose:?}\n{}", explain(&p));
+    assert!(p.solution.chosen.band_excess < p.solution.base.band_excess);
+
+    let (p, pushing) = run(0.4, Some(0.03));
+    assert!(!tc(&pushing).is_empty() && tc(&pushing).iter().all(|&d| d < 0), "understeering exit: {pushing:?}\n{}", explain(&p));
+
+    let (_, dry) = run(-0.4, None);
+    assert!(tc(&dry).is_empty(), "TC moved without measured wheelspin: {dry:?}");
 }

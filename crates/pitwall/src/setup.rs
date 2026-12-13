@@ -154,6 +154,12 @@ impl CarSetup {
                 self.pair_fraction("WM_SLOWREBOUND-W_FL", "WM_SLOWREBOUND-W_FR").unwrap_or(0.5),
                 self.pair_fraction("WM_SLOWREBOUND-W_RL", "WM_SLOWREBOUND-W_RR").unwrap_or(0.5),
             ),
+            // Higher index = more intervention on all three.
+            tc: TcSetting {
+                map: self.fraction("VM_TRACTIONCONTROLMAP").unwrap_or(0.5),
+                cut: self.fraction("VM_TRACTIONCONTROLPOWERCUTMAP").unwrap_or(0.5),
+                slip: self.fraction("VM_TRACTIONCONTROLSLIPANGLEMAP").unwrap_or(0.5),
+            },
         }
     }
 }
@@ -188,11 +194,27 @@ pub struct MechanicalSetup {
     pub slow_bump: Axle<f64>,
     #[serde(default = "default_axle_half")]
     pub slow_rebound: Axle<f64>,
+    #[serde(default)]
+    pub tc: TcSetting,
+}
+
+// Traction control map, power cut and slip-angle map; 0.0 = least intervention.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct TcSetting {
+    pub map: f64,
+    pub cut: f64,
+    pub slip: f64,
+}
+
+impl Default for TcSetting {
+    fn default() -> Self {
+        Self { map: 0.5, cut: 0.5, slip: 0.5 }
+    }
 }
 
 impl MechanicalSetup {
     #[inline]
-    pub fn to_array(&self) -> [f64; 18] {
+    pub fn to_array(&self) -> [f64; 21] {
         [
             self.spring.front,
             self.spring.rear,
@@ -212,6 +234,9 @@ impl MechanicalSetup {
             self.slow_bump.rear,
             self.slow_rebound.front,
             self.slow_rebound.rear,
+            self.tc.map,
+            self.tc.cut,
+            self.tc.slip,
         ]
     }
 
@@ -240,6 +265,7 @@ impl Default for MechanicalSetup {
             toe: Axle::new(0.5, 0.5),
             slow_bump: Axle::new(0.5, 0.5),
             slow_rebound: Axle::new(0.5, 0.5),
+            tc: TcSetting::default(),
         }
     }
 }
