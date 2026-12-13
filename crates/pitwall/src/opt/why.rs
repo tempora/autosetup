@@ -232,8 +232,11 @@ pub fn explain_with(p: &Proposal, label: &Labeller) -> Why {
             why.effect.push(format!("Top speed: {dv:+.1} km/h."));
         }
     }
-    if s.chosen.pace.abs() > 1e-4 {
-        why.effect.push(format!("Overall: about {:.1} % faster (corners + straights).", 100.0 * s.chosen.pace));
+    // Predicted time only: pace also carries the solver's per-move costs.
+    let saved = s.chosen.time_saved;
+    if saved.abs() >= 5e-4 {
+        let word = if saved > 0.0 { "faster" } else { "slower" };
+        why.effect.push(format!("Overall: about {:.1} % {word} (corners + straights).", 100.0 * saved.abs()));
     }
 
     let v = p.verification;
