@@ -11,14 +11,15 @@ use pitwall::chassis::CarClass;
 use pitwall::lmu::builds::format_recording_time;
 use pitwall::lmu::scales::{model_of, CarScales};
 use pitwall::lmu::svm::{best_match, next_free_name, SvmFile};
-use pitwall::lmu::templates::{car_name, feel_text, file_safe, lap_text, render, short_track, short_tracks, FINAL_NAME, NOTES, WORK_NAME};
-use pitwall::lmu::writer::{write_proposal, WriteError, MIN_TEMPLATE_SCORE};
+use pitwall::lmu::templates::{car_name, feel_text, lap_text, render, short_track, short_tracks, FINAL_NAME, NOTES, WORK_NAME};
+use pitwall::lmu::writer::{revision_name, write_proposal, WriteError, MIN_TEMPLATE_SCORE};
 use pitwall::metrics::METRICS_VERSION;
+use pitwall::opt::pack::Trim;
 use pitwall::opt::solve::Toggles;
 use pitwall::opt::target::{FeelAxis, Sliders, RANGE_STEPS};
 use pitwall::screens::driver::profile;
 use pitwall::screens::history::{facts, lap_rows, session_stints, sessions, Session};
-use pitwall::screens::setup::{histograms, proposal, KerbFilter, ProposalPayload};
+use pitwall::screens::setup::{histograms, pack, proposal, ChangeRow, KerbFilter, ProposalPayload};
 use pitwall::setup::CarSetup;
 use pitwall::screens::trackmap::track_map;
 use pitwall::store::{Rating, SetupRole, Store, StoredStint};
@@ -150,6 +151,14 @@ pub fn call(app: &Arc<App>, path: &str, body: Option<Value>) -> Reply {
         }
         ("/api/forget", Some(b)) => Ok(json!({"forgotten": app.store().forget_fingerprint(&field::<String>(&b, "car_key")?).map_err(err)?})),
         ("/api/rating", Some(b)) => rating(app, &b),
+        ("/api/pack", None) => pack_view(app, q.need("stint")?),
+        ("/api/pack-write", Some(b)) => pack_write(
+            app,
+            field(&b, "stint")?,
+            &field::<Vec<Trim>>(&b, "trims")?,
+            &field::<Vec<i64>>(&b, "prune")?,
+            &field::<Vec<i64>>(&b, "force").unwrap_or_default(),
+        ),
         ("/api/livery", Some(b)) => livery(app, &field::<String>(&b, "livery")?, &field::<String>(&b, "vehicle")?),
         ("/api/import", Some(_)) => Ok(json!({"imported": app.import_now()?})),
         ("/api/settings", Some(b)) => {
@@ -397,48 +406,129 @@ fn draft(store: &Store, saved: &[SvmFile], p: &ProposalPayload, stint: i64) -> R
     let proposed = planned.proposal.setup_from(&base.meta.setup);
     let setups: Vec<_> = store.usable_stints().map_err(err)?.into_iter().filter(|s| s.signature == base.signature).collect();
     let scales = CarScales::collect(setups.iter().map(|s| &s.meta.setup), saved);
-    let template = best_match(&base.meta.setup, saved, MIN_TEMPLATE_SCORE).map(|(_, f)| f);
-    let model = template.and_then(|f| model_of(&f.vehicle_class()));
-    let same_place: Vec<_> = setups.iter().filter(|s| s.meta.layout == base.meta.layout).collect();
-    let number = same_place.iter().position(|s| s.id == base.id).map_or_else(String::new, |i| (i + 1).to_string());
-    let best = base.usable().and_then(|m| lap_rows(m).into_iter().filter(|l| l.complete && !l.in_pits).map(|l| l.time).min_by(f64::total_cmp));
-    let stamp = format_recording_time(unix_now() as i64);
-    let build = store.builds().map_err(err)?.current().map(|b| b.id.clone()).unwrap_or_default();
+    let naming = Naming::of(store, saved, &base)?;
     let tg = &p.plan.target;
-    let changes = p
-        .changes
-        .iter()
-        .map(|c| format!("{} {} → {}{}: {}", c.name, c.before_text, if c.approx { "≈ " } else { "" }, c.after_text, c.reason))
-        .collect::<Vec<_>>()
-        .join("; ");
-    let fields = |for_file: bool| -> HashMap<&'static str, String> {
-        HashMap::from([
-            ("track", short_track(&base.meta.track).to_string()),
-            ("car", model.as_deref().map(car_name).unwrap_or_default()),
-            ("class", base.meta.car_class.clone()),
-            ("date", stamp[..10].to_string()),
-            ("time", stamp[11..16].replace('_', "-")),
-            ("stint", number.clone()),
-            ("lap", best.map(|t| lap_text(t, for_file)).unwrap_or_default()),
-            ("feel", feel_text(tg.front, tg.rear, tg.fast)),
-            ("changes", changes.clone()),
-            ("variant", String::new()),
-            ("build", build.clone()),
-        ])
-    };
+    let changes = changes_text(&p.changes);
+    let feel = feel_text(tg.front, tg.rear, tg.fast);
     let templates: HashMap<String, String> = store.setting("templates").map_err(err)?.unwrap_or_default();
     let name = templates.get("name").map_or(WORK_NAME, String::as_str).to_string();
-    let notes = render(templates.get("notes").map_or(NOTES, String::as_str), &fields(false));
-    let file_fields = fields(true);
-    let file = match template.and_then(|f| f.path.as_ref()).and_then(|p| p.parent()) {
-        Some(folder) => Ok(next_free_name(folder, |n| {
-            let mut f = file_fields.clone();
-            f.insert("n", n.to_string());
-            file_safe(&render(&name, &f))
-        })),
-        None => Err(WriteError::NoTemplate.to_string()),
-    };
+    let notes = render(templates.get("notes").map_or(NOTES, String::as_str), &naming.fields(false, &feel, &changes, ""));
+    let file_fields = naming.fields(true, &feel, &changes, "");
+    let file = naming.file(&name, &file_fields);
     Ok(Draft { base, proposed, scales, name, file_fields, notes, file })
+}
+
+// "Rear wing 5 → 3: less; …" for the {changes} field.
+fn changes_text(rows: &[ChangeRow]) -> String {
+    rows.iter()
+        .map(|c| {
+            let line = format!("{} {} → {}{}", c.name, c.before_text, if c.approx { "≈ " } else { "" }, c.after_text);
+            if c.reason.is_empty() { line } else { format!("{line}: {}", c.reason) }
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/* The Finalize dialog for `stint`: each trim's changes and file name, and
+   the working setups of its car and layout that cleanup may delete.  */
+fn pack_view(app: &App, stint: i64) -> Reply {
+    let saved = app.saved_setups();
+    let store = app.store();
+    let p = pack(&store, &saved, stint).map_err(err)?.ok_or("no such stint")?;
+    let naming = Naming::of(&store, &saved, &p.base)?;
+    let templates: HashMap<String, String> = store.setting("templates").map_err(err)?.unwrap_or_default();
+    let name = templates.get("final").map_or(FINAL_NAME, String::as_str);
+    let trims: Vec<Value> = p
+        .trims
+        .iter()
+        .map(|t| {
+            let file = naming.file(name, &naming.fields(true, "", "", t.label));
+            json!({"trim": t.trim, "label": t.label, "changes": t.changes,
+                   "file": file.as_ref().ok().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()), "error": file.err()})
+        })
+        .collect();
+    let working: Vec<Value> = p
+        .working
+        .iter()
+        .map(|c| json!({"id": c.id, "file": c.path.file_name().map(|n| n.to_string_lossy().into_owned()), "modified": c.modified_in_garage,
+                        "written_at": format_recording_time(c.written_at)}))
+        .collect();
+    Ok(json!({"stint": p.stint_id, "trims": trims, "working": working}))
+}
+
+/* Writes the chosen trims as final setups next to the car's saved setup,
+   then deletes the chosen working setups (pitwall::store::Store::prune).  */
+fn pack_write(app: &App, stint: i64, trims: &[Trim], prune: &[i64], force: &[i64]) -> Reply {
+    let saved = app.saved_setups();
+    let store = app.store();
+    let p = pack(&store, &saved, stint).map_err(err)?.ok_or("no such stint")?;
+    let naming = Naming::of(&store, &saved, &p.base)?;
+    let templates: HashMap<String, String> = store.setting("templates").map_err(err)?.unwrap_or_default();
+    let name = templates.get("final").map_or(FINAL_NAME, String::as_str);
+    let notes_tpl = templates.get("notes").map_or(NOTES, String::as_str);
+    let mut written = Vec::new();
+    for t in p.trims.iter().filter(|t| trims.contains(&t.trim)) {
+        let changes = changes_text(&t.changes);
+        let notes = format!("{}. {}", t.label, render(notes_tpl, &naming.fields(false, "", &changes, t.label)));
+        let w = write_proposal(&saved, &p.base.meta.setup, &t.setup, &p.scales, name, &naming.fields(true, "", &changes, t.label), &notes).map_err(err)?;
+        store.record_written(&p.base, &w, &t.setup, SetupRole::Final).map_err(err)?;
+        written.push(w.path.file_name().map(|n| n.to_string_lossy().into_owned()));
+    }
+    let report = store.prune(prune, force).map_err(err)?;
+    let names = |v: &[PathBuf]| v.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).collect::<Vec<_>>();
+    Ok(json!({"written": written, "pruned": names(&report.pruned), "skipped": names(&report.skipped)}))
+}
+
+// What setup names and notes are built from, for a stint of one car and layout.
+struct Naming {
+    track: String,
+    car: String,
+    class: String,
+    stamp: String,
+    stint: String,
+    best: Option<f64>,
+    build: String,
+    // The folder of the saved setup writes take as template.
+    folder: Option<PathBuf>,
+}
+
+impl Naming {
+    fn of(store: &Store, saved: &[SvmFile], base: &StoredStint) -> Result<Self, String> {
+        let template = best_match(&base.meta.setup, saved, MIN_TEMPLATE_SCORE).map(|(_, f)| f);
+        let same_place = store.stints_of(&base.signature, &base.meta.layout).map_err(err)?;
+        Ok(Self {
+            track: short_track(&base.meta.track).to_string(),
+            car: template.and_then(|f| model_of(&f.vehicle_class())).as_deref().map(car_name).unwrap_or_default(),
+            class: base.meta.car_class.clone(),
+            stamp: format_recording_time(unix_now() as i64),
+            stint: same_place.iter().position(|s| s.id == base.id).map_or_else(String::new, |i| (i + 1).to_string()),
+            best: base.usable().and_then(|m| lap_rows(m).into_iter().filter(|l| l.complete && !l.in_pits).map(|l| l.time).min_by(f64::total_cmp)),
+            build: store.builds().map_err(err)?.current().map(|b| b.id.clone()).unwrap_or_default(),
+            folder: template.and_then(|f| f.path.as_ref()).and_then(|p| p.parent()).map(PathBuf::from),
+        })
+    }
+
+    fn fields(&self, for_file: bool, feel: &str, changes: &str, variant: &str) -> HashMap<&'static str, String> {
+        HashMap::from([
+            ("track", self.track.clone()),
+            ("car", self.car.clone()),
+            ("class", self.class.clone()),
+            ("date", self.stamp[..10].to_string()),
+            ("time", self.stamp[11..16].replace('_', "-")),
+            ("stint", self.stint.clone()),
+            ("lap", self.best.map(|t| lap_text(t, for_file)).unwrap_or_default()),
+            ("feel", feel.to_string()),
+            ("changes", changes.to_string()),
+            ("variant", variant.to_string()),
+            ("build", self.build.clone()),
+        ])
+    }
+
+    // Where a write of `name` would go, or why it cannot be written.
+    fn file(&self, name: &str, fields: &HashMap<&'static str, String>) -> Result<PathBuf, String> {
+        let folder = self.folder.as_ref().ok_or_else(|| WriteError::NoTemplate.to_string())?;
+        Ok(next_free_name(folder, |n| revision_name(name, fields, n)))
+    }
 }
 
 /* Writes the proposal shown for `stint` next to its car's saved setup,

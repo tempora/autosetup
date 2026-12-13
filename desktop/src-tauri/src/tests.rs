@@ -135,6 +135,22 @@ fn every_route_answers_on_real_recordings() {
         // Recorded as a working setup whose bytes on disk are still the ones written.
         let working = app.store().prune_candidates(None).unwrap();
         assert!(working.iter().any(|c| c.path == written && !c.modified_in_garage), "{working:?}");
+
+        // Finalize: three trims named after the final template, the working write offered for cleanup.
+        let pk = get(&app, &format!("/api/pack?stint={id}"));
+        let trims = pk["trims"].as_array().unwrap();
+        assert_eq!(trims.iter().map(|t| t["label"].as_str().unwrap()).collect::<Vec<_>>(), ["Quali", "Race", "Safe"]);
+        for t in trims {
+            assert!(t["file"].as_str().is_some_and(|f| f.contains(t["label"].as_str().unwrap())), "{t}");
+            println!("{}: {}", t["label"], t["changes"].as_array().unwrap().iter().map(|c| format!("{} {}→{}", c["name"], c["before_text"], c["after_text"])).collect::<Vec<_>>().join(", "));
+        }
+        let ids: Vec<i64> = pk["working"].as_array().unwrap().iter().map(|w| w["id"].as_i64().unwrap()).collect();
+        assert!(!ids.is_empty());
+        let out = post(&app, "/api/pack-write", json!({"stint": id, "trims": ["quali", "race", "safe"], "prune": ids}));
+        let finals: Vec<PathBuf> = out["written"].as_array().unwrap().iter().map(|f| written.parent().unwrap().join(f.as_str().unwrap())).collect();
+        assert_eq!(finals.len(), 3);
+        assert!(finals.iter().all(|f| f.is_file()) && !written.exists(), "{out}");
+        assert!(app.store().prune_candidates(None).unwrap().is_empty());
     }
     assert!(call(&app, "/api/nothing", None).is_err());
     drop(app);

@@ -72,8 +72,16 @@ pub fn compose(
     (out, changes, missing)
 }
 
-/* Writes `proposed` next to the best-matching saved setup.  `name` is a
-   templates::WORK_NAME-style template; `{n}` takes the first free revision.  */
+// The file name of revision `n`: `{n}` takes it, or a template without one gets " n" from the second on.
+pub fn revision_name(name: &str, fields: &HashMap<&str, String>, n: u32) -> String {
+    let mut f = fields.clone();
+    f.insert("n", n.to_string());
+    let base = render(name, &f);
+    file_safe(&if n > 1 && !name.contains("{n}") { format!("{base} {n}") } else { base })
+}
+
+/* Writes `proposed` next to the best-matching saved setup under the first
+   free revision of `name` (revision_name).  */
 pub fn write_proposal(
     saved: &[SvmFile],
     driven: &CarSetup,
@@ -86,11 +94,7 @@ pub fn write_proposal(
     let (_, template) = best_match(driven, saved, MIN_TEMPLATE_SCORE).ok_or(WriteError::NoTemplate)?;
     let folder = template.path.as_ref().and_then(|p| p.parent()).ok_or(WriteError::NoFolder)?.to_path_buf();
     let (svm, changes, missing) = compose(template, driven, proposed, scales, notes);
-    let path = next_free_name(&folder, |n| {
-        let mut f = fields.clone();
-        f.insert("n", n.to_string());
-        file_safe(&render(name, &f))
-    });
+    let path = next_free_name(&folder, |n| revision_name(name, fields, n));
     let path = svm.write_new(&path)?;
     Ok(Written { path, template: template.path.clone(), changes, missing, bytes_hash: fnv1a64_hex(&svm.bytes()) })
 }

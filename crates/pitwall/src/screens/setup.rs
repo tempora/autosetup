@@ -7,7 +7,9 @@
    index.  Ride heights in the side view are the setup's static ride heights
    in mm, per axle (mean of its wheels), from labels in cm or mm.
    `signature` identifies the proposed setup: writing compares it, so a
-   proposal that changed since it was shown is not written.  */
+   proposal that changed since it was shown is not written.  `pack` is the
+   Finalize dialog's payload: the Quali, Race and Safe trims of a settled
+   stint and the working setups cleanup may delete.  */
 
 use std::collections::BTreeMap;
 
@@ -18,12 +20,13 @@ use crate::lmu::scales::{value_of, CarScales};
 use crate::lmu::svm::SvmFile;
 use crate::metrics::suspension::{VelocityHistogram, BINS, BIN_MM_S, RANGE_MM_S};
 use crate::metrics::StintMetrics;
+use crate::opt::pack::{trim_setup, Trim};
 use crate::opt::solve::Toggles;
 use crate::opt::target::{Anchor, RANGE_STEPS};
 use crate::opt::why::{capitalise, change_reason, damper_reason, explain_with, rule_label, Why};
-use crate::screens::names::pretty_name;
+use crate::screens::names::{pretty_name, setup_diff};
 use crate::setup::CarSetup;
-use crate::store::{Store, StoreError};
+use crate::store::{PruneCandidate, Store, StoreError, StoredStint};
 
 pub fn cell_key(c: BalanceCell) -> String {
     let phase = match c.phase {
@@ -286,4 +289,67 @@ pub fn histograms(m: &StintMetrics, kerbs: KerbFilter, bin_mm_s: f64) -> Histogr
         })
         .collect();
     Histograms { wheels, knee: knee.raw() }
+}
+
+// One trim of the Finalize dialog: its setup and the settings it moves.
+#[derive(Debug, Clone, Serialize)]
+pub struct TrimView {
+    pub trim: Trim,
+    pub label: &'static str,
+    pub changes: Vec<ChangeRow>,
+    #[serde(skip)]
+    pub setup: CarSetup,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PackPayload {
+    pub stint_id: i64,
+    pub trims: Vec<TrimView>,
+    // Working setups of this car and layout that cleanup may delete.
+    pub working: Vec<PruneCandidate>,
+    #[serde(skip)]
+    pub base: StoredStint,
+    #[serde(skip)]
+    pub scales: CarScales,
+}
+
+/* The trims of stint `stint_id` as settled (opt::pack), each against the
+   stint's setup as driven.  None for an unknown or unusable stint.  */
+pub fn pack(store: &Store, saved: &[SvmFile], stint_id: i64) -> Result<Option<PackPayload>, StoreError> {
+    let Some(base) = store.stint_by_id(stint_id)?.filter(|s| s.usable().is_some()) else { return Ok(None) };
+    let setups: Vec<CarSetup> = store.usable_stints()?.into_iter().filter(|s| s.signature == base.signature).map(|s| s.meta.setup).collect();
+    let scales = CarScales::collect(&setups, saved);
+    let labels = Labels { scales: &scales };
+    let locks = store.locks(&base.signature, &base.meta.layout)?;
+    let safe = store.plan_safe(&base.file_name)?.filter(|p| p.base.file_name == base.file_name).map(|p| p.proposal);
+    let trims = Trim::ALL
+        .into_iter()
+        .map(|trim| {
+            let setup = trim_setup(trim, &base.meta.setup, &scales, &locks, safe.as_ref());
+            let changes = match (trim, &safe) {
+                (Trim::Safe, Some(p)) => p
+                    .solution
+                    .changes
+                    .iter()
+                    .map(|c| {
+                        let key = c.kind.keys()[0];
+                        let (before_text, _) = labels.text(key, c.from);
+                        let (after_text, approx) = labels.text(key, c.to);
+                        ChangeRow { keys: c.kind.keys().iter().map(|k| k.to_string()).collect(), name: capitalise(c.kind.label()), before: c.from, after: c.to, before_text, after_text, approx, reason: change_reason(c) }
+                    })
+                    .collect(),
+                _ => setup_diff(&base.meta.setup, &setup)
+                    .into_iter()
+                    .map(|d| {
+                        let (before_text, _) = labels.text(&d.key, d.before);
+                        let (after_text, approx) = labels.text(&d.key, d.after);
+                        ChangeRow { keys: vec![d.key], name: d.name, before: d.before, after: d.after, before_text, after_text, approx, reason: String::new() }
+                    })
+                    .collect(),
+            };
+            TrimView { trim, label: trim.label(), changes, setup }
+        })
+        .collect();
+    let working = store.prune_candidates(Some((&base.signature, &base.meta.layout)))?;
+    Ok(Some(PackPayload { stint_id: base.id, trims, working, base, scales }))
 }
