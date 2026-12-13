@@ -18,7 +18,9 @@ use crate::opt::Proposal;
 use crate::units::Degrees;
 
 const NOTABLE_DEG: f64 = 0.05;
-const NOTABLE_G: f64 = 0.005;
+const CHANGE_EFFECT_DEG: f64 = 0.015;
+const SINGLE_CLICK_DEG: f64 = 1e-3;
+const SINGLE_CLICK_G: f64 = 1e-4;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Why {
@@ -173,46 +175,98 @@ fn clicks(label: &Labeller, key: Option<&str>, from: i32, to: i32) -> String {
     format!("{} → {}", at(from), at(to))
 }
 
-// "stiffer, trims apex understeer in slow corners".
-pub fn change_reason(c: &Change) -> String {
-    let dir = direction(c.kind, c.to > c.from);
-    let Some((cell, dua, dlat)) = c.strongest else {
-        return dir.to_string();
-    };
-    let band = band_word(cell.band);
-    if dua.raw() < -NOTABLE_DEG {
-        let why = match cell.phase {
-            CornerPhase::Entry => format!("sharpens turn-in in {band}"),
-            CornerPhase::Mid => format!("trims apex understeer in {band}"),
-            CornerPhase::Exit => format!("frees up exit in {band}"),
-            CornerPhase::Braking => format!("helps turn-in under braking in {band}"),
-        };
-        format!("{dir}, {why}")
-    } else if dua.raw() > NOTABLE_DEG {
-        let why = match cell.phase {
-            CornerPhase::Entry => format!("calms turn-in in {band}"),
-            CornerPhase::Mid => format!("settles the apex in {band}"),
-            CornerPhase::Exit => format!("stabilises exit in {band}"),
-            CornerPhase::Braking => format!("steadies braking in {band}"),
-        };
-        format!("{dir}, {why}")
-    } else if dlat.raw() > NOTABLE_G {
-        format!("{dir}, adds grip in {band}")
-    } else {
-        dir.to_string()
+fn phase_loc(phase: CornerPhase) -> &'static str {
+    match phase {
+        CornerPhase::Braking => "under braking",
+        CornerPhase::Entry => "at turn-in",
+        CornerPhase::Mid => "at the apex",
+        CornerPhase::Exit => "on exit",
     }
 }
 
-// "softer, takes the kerbs better".
-pub fn damper_reason(dp: &DamperPlan, d: &DamperChange) -> String {
-    let why = if dp.exploring {
-        "learning kerb and tyre response"
+// Plain-English driving reason for one mechanical change (never just "stiffer"/"softer").
+pub fn change_reason(c: &Change) -> String {
+    let up = c.to > c.from;
+    let (cell, dua, dlat) = c.strongest.map_or((None, 0.0, 0.0), |(cell, u, g)| (Some(cell), u.raw(), g.raw()));
+    let loc = cell.map(|cl| format!("{} in {}", phase_loc(cl.phase), band_word(cl.band)));
+    let band = cell.map(|cl| band_word(cl.band)).unwrap_or("corners");
+
+    // Low threshold: a single click typically moves understeer angle by 0.01–0.04°.
+    if dua < -SINGLE_CLICK_DEG {
+        let where_ = loc.as_deref().unwrap_or("in corners");
+        return match c.kind {
+            DimKind::FrontWing => format!("adds front downforce to trim understeer in {band}"),
+            DimKind::RearWing => format!("cuts drag and trims understeer in {band}"),
+            DimKind::RideHeightFront | DimKind::RideHeightRear => format!("shifts aero balance forward to help turn-in in {band}"),
+            DimKind::ArbFront => format!("lets the front bite harder {where_}"),
+            DimKind::ArbRear => format!("helps the car rotate {where_}"),
+            DimKind::SpringFront => format!("softens the nose for more grip {where_}"),
+            DimKind::SpringRear => format!("helps the car rotate {where_}"),
+            DimKind::ToeFront => format!("sharpens initial turn-in in {band}"),
+            DimKind::ToeRear => format!("frees up rotation {where_}"),
+            DimKind::SlowBumpFront | DimKind::SlowBumpRear | DimKind::SlowReboundFront | DimKind::SlowReboundRear => {
+                format!("helps weight transfer rotate the car {where_}")
+            }
+            DimKind::DiffPreload | DimKind::DiffCoast => format!("lets the car turn in freer in {band}"),
+            DimKind::DiffPower => format!("frees up rotation on power in {band}"),
+            DimKind::BrakeBias => format!("helps rotate the car under trail-braking in {band}"),
+            DimKind::TcMap => format!("lets the rear rotate more on exit in {band}"),
+            DimKind::TcCut => format!("cuts less power so the rear can rotate on exit in {band}"),
+            DimKind::TcSlip => format!("allows more slip angle on exit in {band}"),
+        };
+    }
+    if dua > SINGLE_CLICK_DEG {
+        let where_ = loc.as_deref().unwrap_or("in corners");
+        return match c.kind {
+            DimKind::FrontWing => format!("calms the front end in {band}"),
+            DimKind::RearWing => format!("adds rear downforce for stability in {band}"),
+            DimKind::RideHeightFront | DimKind::RideHeightRear => format!("shifts aero balance rearward for stability in {band}"),
+            DimKind::ArbFront => format!("calms front response {where_}"),
+            DimKind::ArbRear => format!("gives the rear more grip {where_}"),
+            DimKind::SpringFront => format!("supports the nose better {where_}"),
+            DimKind::SpringRear => format!("lets the rear squat for more traction {where_}"),
+            DimKind::ToeFront => format!("calms initial turn-in in {band}"),
+            DimKind::ToeRear => format!("stabilises the rear {where_}"),
+            DimKind::SlowBumpFront | DimKind::SlowBumpRear | DimKind::SlowReboundFront | DimKind::SlowReboundRear => {
+                format!("calms weight transfer {where_}")
+            }
+            DimKind::DiffPreload | DimKind::DiffCoast => format!("stabilises the rear off throttle in {band}"),
+            DimKind::DiffPower => format!("locks the rear more cleanly on exit in {band}"),
+            DimKind::BrakeBias => format!("stabilises the rear under braking in {band}"),
+            DimKind::TcMap => format!("catches rear wheelspin earlier on exit in {band}"),
+            DimKind::TcCut => format!("trims power earlier to catch exit slides in {band}"),
+            DimKind::TcSlip => format!("tightens slip limit to stop exit slides in {band}"),
+        };
+    }
+    if c.kind == DimKind::RearWing && !up {
+        return "cuts drag for more straight-line speed".into();
+    }
+    if dlat > SINGLE_CLICK_G {
+        return format!("adds cornering grip in {band}");
+    }
+    if dlat < -SINGLE_CLICK_G {
+        return format!("trades a touch of grip for balance in {band}");
+    }
+    match (c.kind, up) {
+        (DimKind::RearWing, false) => "cuts drag on the straights",
+        (DimKind::RearWing, true) => "adds downforce for fast corners",
+        (DimKind::FrontWing, true) => "adds front downforce",
+        (DimKind::FrontWing, false) => "calms front aero load",
+        (DimKind::TcMap | DimKind::TcCut | DimKind::TcSlip, false) => "reduces TC intervention on exit",
+        (DimKind::TcMap | DimKind::TcCut | DimKind::TcSlip, true) => "adds TC safety on exit",
+        _ => "balances the other changes",
+    }
+    .into()
+}
+
+pub fn damper_reason(dp: &DamperPlan, _d: &DamperChange) -> String {
+    if dp.exploring {
+        "testing kerb and tyre-load response".into()
     } else if dp.kerb_change.abs() > dp.contact_change.abs() {
-        "takes the kerbs better"
+        "absorbs kerbs better".into()
     } else {
-        "keeps tyre load steadier"
-    };
-    format!("{}, {why}", if d.to > d.from { "stiffer" } else { "softer" })
+        "keeps tyre load steadier over bumps".into()
+    }
 }
 
 pub fn capitalise(s: &str) -> String {
@@ -287,9 +341,9 @@ pub fn explain_with(p: &Proposal, label: &Labeller) -> Why {
     let mut peak_dv = 0.0_f64;
     for after in &s.chosen.cells {
         let dua = (after.predicted_ua - after.measured_ua).raw();
-        if dua < -NOTABLE_DEG {
+        if dua < -CHANGE_EFFECT_DEG {
             more_rot.push(after.cell);
-        } else if dua > NOTABLE_DEG {
+        } else if dua > CHANGE_EFFECT_DEG {
             more_stab.push(after.cell);
         }
         if after.cell.phase != CornerPhase::Braking && after.measured_lat.raw() > 0.0 {
@@ -346,13 +400,13 @@ pub fn explain_with(p: &Proposal, label: &Labeller) -> Why {
     why.changes = s
         .changes
         .iter()
-        .map(|c| format!("{} {} ({})", capitalise(c.kind.label()), clicks(label, c.kind.keys().first().copied(), c.from, c.to), change_reason(c)))
+        .map(|c| format!("{} {}: {}", capitalise(c.kind.label()), clicks(label, c.kind.keys().first().copied(), c.from, c.to), change_reason(c)))
         .chain(p.rules.iter().map(|r| {
-            format!("{} {} ({})", rule_label(r.rule), clicks(label, r.keys.first().map(String::as_str), r.from, r.to), r.reason)
+            format!("{} {}: {}", rule_label(r.rule), clicks(label, r.keys.first().map(String::as_str), r.from, r.to), r.reason)
         }))
         .chain(dp.changes.iter().map(|d| {
             format!(
-                "{} {} ({})",
+                "{} {}: {}",
                 capitalise(&d.setting.label()),
                 clicks(label, d.keys.first().map(String::as_str), d.from, d.to),
                 damper_reason(dp, d)

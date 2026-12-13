@@ -786,6 +786,12 @@ fn why_summary_is_compact_natural_prose_without_solver_noise() {
     assert!(why.observed.len() <= 3, "observed too verbose: {:?}", why.observed);
     assert!(why.effect.len() <= 3, "effect too verbose: {:?}", why.effect);
     assert_eq!(why.changes.len(), p.solution.changes.len() + p.rules.len() + p.dampers.changes.len());
+    for line in &why.changes {
+        assert!(
+            !line.ends_with("(softer)") && !line.ends_with("(stiffer)") && !line.ends_with("(more toe-out)") && !line.ends_with("(less intervention)"),
+            "change line merely restated the value direction: {line}"
+        );
+    }
     assert!(
         why.notes.iter().all(|n| !n.contains("nearby setups") && !n.contains("damper moves")),
         "solver rejection counts leaked into notes: {:?}",
