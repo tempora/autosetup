@@ -393,3 +393,58 @@ fn cleanup_deletes_only_untouched_working_setups() {
     assert!(!p_edited.exists() && p_final.exists() && own.exists());
     assert!(store.prune_candidates(None).unwrap().is_empty());
 }
+
+/* The Safe trim on the Porsche 911 GT3 R's latest stints per layout,
+   through the store: every phase it moves ends predicted at more
+   understeer than measured, it never moves GT3 front ride height, and it
+   changes nothing but the solver's balance moves.  */
+#[test]
+#[ignore = "requires local LMU recordings (PITWALL_TELEMETRY_DIR)"]
+fn real_safe_trim_adds_understeer() {
+    use crate::chassis::CornerPhase;
+    use crate::lmu::scales::CarScales;
+    use crate::opt::pack::{trim_setup, Trim};
+    use crate::opt::space::DimKind;
+    use crate::telemetry::TelemetrySource;
+    use crate::testdata::local_recordings;
+    use std::collections::BTreeMap;
+    const PORSCHE: &str = "6b630ff63cba95bd";
+    let mut latest: BTreeMap<String, PathBuf> = BTreeMap::new();
+    for path in local_recordings() {
+        let Ok(meta) = DuckDbRecording::open(&path).and_then(|r| r.metadata()) else { continue };
+        if meta.setup.signature() == PORSCHE {
+            latest.insert(meta.layout, path);
+        }
+    }
+    let tmp = TempDir::new("safe");
+    let store = tmp.store();
+    let (mut planned, mut moved_any) = (0, false);
+    for path in latest.values() {
+        let to = tmp.telemetry().join(path.file_name().unwrap());
+        std::fs::copy(path, &to).unwrap();
+        let s = store.import(&to).unwrap();
+        if !s.usable().is_some_and(|m| m.laps.iter().any(|l| l.is_flying())) {
+            continue;
+        }
+        let Some(p) = store.plan_safe(&s.file_name).unwrap() else { continue };
+        planned += 1;
+        let sol = &p.proposal.solution;
+        println!("{} @ {}: {:?}", s.meta.car_name, s.meta.layout, sol.changes.iter().map(|c| (c.kind, c.to - c.from)).collect::<Vec<_>>());
+        assert!(sol.changes.iter().all(|c| c.kind != DimKind::RideHeightFront), "{}: moved GT3 front ride height", s.meta.layout);
+        assert!(sol.chosen.band_excess <= sol.base.band_excess + 1e-9);
+        let cornering = |f: &dyn Fn(&crate::opt::solve::CellPrediction) -> f64| -> f64 {
+            sol.chosen.cells.iter().filter(|c| c.cell.phase != CornerPhase::Braking).map(|c| c.weight * f(c)).sum()
+        };
+        if !sol.changes.is_empty() {
+            moved_any = true;
+            let (before, after) = (cornering(&|c| c.measured_ua.raw()), cornering(&|c| c.predicted_ua.raw()));
+            assert!(after > before, "{}: Safe took understeer away ({before:.3} -> {after:.3})", s.meta.layout);
+        }
+        let safe = trim_setup(Trim::Safe, &s.meta.setup, &CarScales::default(), &Default::default(), Some(&p.proposal));
+        let keys: Vec<&str> = sol.changes.iter().flat_map(|c| c.kind.keys().iter().copied()).collect();
+        for (k, v) in &safe.params {
+            assert!(keys.contains(&k.as_str()) || v.value == s.meta.setup.params[k].value, "{}: Safe moved {k}", s.meta.layout);
+        }
+    }
+    assert!(planned > 0 && moved_any, "no Porsche stint gave a Safe trim to check");
+}

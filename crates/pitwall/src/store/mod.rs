@@ -665,6 +665,16 @@ impl Store {
        and damper history, the car model's fingerprint, and its calibration.
        None for an unknown or unusable stint.  */
     pub fn plan_for(&self, file_name: &str, toggles: Toggles) -> Result<Option<Planned>, StoreError> {
+        self.plan_with(file_name, toggles, false)
+    }
+
+    /* The Safe trim's plan (opt::pack): the target is the stint as measured
+       moved one class feel step toward understeer in every corner phase.  */
+    pub fn plan_safe(&self, file_name: &str) -> Result<Option<Planned>, StoreError> {
+        self.plan_with(file_name, Toggles::default(), true)
+    }
+
+    fn plan_with(&self, file_name: &str, toggles: Toggles, safe: bool) -> Result<Option<Planned>, StoreError> {
         let Some(stint) = self.stint(file_name)?.filter(|s| s.usable().is_some()) else { return Ok(None) };
         let history = self.stints_of(&stint.signature, &stint.meta.layout)?;
         let upto = history.iter().position(|s| s.file_name == stint.file_name).unwrap_or(history.len());
@@ -685,9 +695,16 @@ impl Store {
         let m = base.usable().expect("base stints are usable");
         let cells = m.cells_off_kerb();
         let (model, verification) = model_for_car(m.class, &base.signature);
-        let sliders = match self.own_sliders(file_name)? {
-            Some(s) => s,
-            None => self.effective_sliders(&base)?,
+        let (anchor, sliders) = if safe {
+            // Front and rear together cover every corner phase with weight 1.
+            let step = m.class.feel_step();
+            (Some(cells.as_slice()), Sliders { front: step, rear: step, fast: crate::units::Degrees::ZERO })
+        } else {
+            let sliders = match self.own_sliders(file_name)? {
+                Some(s) => s,
+                None => self.effective_sliders(&base)?,
+            };
+            (fingerprint.as_ref().map(|f| f.cells.as_slice()), sliders)
         };
         let proposal = plan(&model, &PlanInput {
             class: m.class,
@@ -695,7 +712,7 @@ impl Store {
             cells: &cells,
             summary: &m.summary,
             damper_history: &damper_history,
-            fingerprint: fingerprint.as_ref().map(|f| f.cells.as_slice()),
+            fingerprint: anchor,
             sliders,
             flags,
             toggles,

@@ -8,6 +8,7 @@
    prediction.  */
 
 pub mod dampers;
+pub mod pack;
 pub mod rules;
 pub mod solve;
 pub mod space;
