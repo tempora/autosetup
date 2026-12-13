@@ -308,7 +308,7 @@ function renderSettings() {
  const tp = st.templates || {}, target = S.proposal && S.proposal.target;
  const tpl = (key, label, preview) => { const f = el("label", {class: "field"}), i = el("input", {type: "text", value: tp[key] ?? tp["default_" + key], placeholder: key === "notes" ? t("settings.nonotes") : null, spellcheck: "false", "aria-label": label});
   i.onchange = async () => { await putSettings({templates: {[key]: key === "notes" ? i.value : i.value || tp["default_" + key]}}); S.proposal = null; if (S.screen === "setup") await loadProposal(); renderSettings(); }; f.append(i, el("span", {class: "prev"}, preview || "")); return row(label, f); };
- const files = sec(t("settings.files"), tpl("name", t("settings.name"), target && target.file), tpl("notes", t("settings.desc"), target && target.notes));
+ const files = sec(t("settings.files"), tpl("name", t("settings.name"), target && target.file), tpl("final", t("settings.finalname")), tpl("notes", t("settings.desc"), target && target.notes));
  const data = sec(t("settings.data"));
  for (const f of st.folders) { const o = tb(t("settings.open")); o.disabled = !f.path; o.onclick = async () => { try { await api("/api/open-folder", {which: f.which}); } catch (e) { showError(e.message); } }; data.append(row(t(FOLDER[f.which] || f.which), el("span", {class: "path", title: f.path || ""}, f.path || "–"), o)); }
  const imp = tb(t("settings.import")); imp.onclick = async () => { imp.disabled = true; try { const r = await api("/api/import", {}); dataStatus = t("settings.imported", {n: r.imported}); } catch (e) { showError(e.message); } renderSettings(); };

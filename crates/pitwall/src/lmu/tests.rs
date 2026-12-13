@@ -10,7 +10,7 @@ use crate::lmu::builds::{parse_manifest, recording_time, BuildHistory, GameBuild
 use crate::lmu::paths::library_folders;
 use crate::lmu::scales::{label_number, model_of, CarScales, Label};
 use crate::lmu::svm::{match_score, SvmFile};
-use crate::lmu::templates::{feel_text, file_safe, lap_text, render, WORK_NAME};
+use crate::lmu::templates::{feel_text, file_safe, lap_text, render, FINAL_NAME, WORK_NAME};
 use crate::lmu::tracks::guess_folder;
 use crate::lmu::writer::{compose, write_proposal, WriteError};
 use crate::setup::CarSetup;
@@ -94,6 +94,21 @@ fn writing_never_replaces_a_file() {
     assert!(sample().write_new(&path).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), sample_bytes());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/* Working names carry no trim and pin to the top of the garage list; a final
+   name takes the trim, or drops it with its space for a working write, and
+   {build} tags the game build.  */
+#[test]
+fn templates_name_working_and_final_setups() {
+    let base: HashMap<&str, String> =
+        [("track", "Spa".to_string()), ("car", "BMW M4".to_string()), ("date", "2026-11-25".to_string()), ("n", "2".to_string()), ("build", "20711431".to_string())].into();
+    assert_eq!(render(WORK_NAME, &base), "_work Spa BMW M4 2");
+    let quali = HashMap::from_iter(base.clone().into_iter().chain([("variant", "Quali".to_string())]));
+    assert_eq!(render(FINAL_NAME, &quali), "Spa BMW M4 Quali 2026-11-25");
+    let none = HashMap::from_iter(base.clone().into_iter().chain([("variant", String::new())]));
+    assert_eq!(render(FINAL_NAME, &none), "Spa BMW M4 2026-11-25");
+    assert_eq!(render("{track} {car} {variant} b{build}", &quali), "Spa BMW M4 Quali b20711431");
 }
 
 #[test]

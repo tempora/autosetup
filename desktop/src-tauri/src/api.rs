@@ -11,7 +11,7 @@ use pitwall::chassis::CarClass;
 use pitwall::lmu::builds::format_recording_time;
 use pitwall::lmu::scales::{model_of, CarScales};
 use pitwall::lmu::svm::{best_match, next_free_name, SvmFile};
-use pitwall::lmu::templates::{car_name, feel_text, file_safe, lap_text, render, short_track, short_tracks, NOTES, WORK_NAME};
+use pitwall::lmu::templates::{car_name, feel_text, file_safe, lap_text, render, short_track, short_tracks, FINAL_NAME, NOTES, WORK_NAME};
 use pitwall::lmu::writer::{write_proposal, WriteError, MIN_TEMPLATE_SCORE};
 use pitwall::metrics::METRICS_VERSION;
 use pitwall::opt::solve::Toggles;
@@ -355,7 +355,8 @@ fn settings(app: &App) -> Reply {
         "fingerprints": fps,
         "recomputing": st.recomputing,
         "recomputed": st.recomputed,
-        "templates": {"name": templates.get("name"), "notes": templates.get("notes"), "default_name": WORK_NAME, "default_notes": NOTES},
+        "templates": {"name": templates.get("name"), "final": templates.get("final"), "notes": templates.get("notes"),
+                      "default_name": WORK_NAME, "default_final": FINAL_NAME, "default_notes": NOTES},
     }))
 }
 
@@ -402,6 +403,7 @@ fn draft(store: &Store, saved: &[SvmFile], p: &ProposalPayload, stint: i64) -> R
     let number = same_place.iter().position(|s| s.id == base.id).map_or_else(String::new, |i| (i + 1).to_string());
     let best = base.usable().and_then(|m| lap_rows(m).into_iter().filter(|l| l.complete && !l.in_pits).map(|l| l.time).min_by(f64::total_cmp));
     let stamp = format_recording_time(unix_now() as i64);
+    let build = store.builds().map_err(err)?.current().map(|b| b.id.clone()).unwrap_or_default();
     let tg = &p.plan.target;
     let changes = p
         .changes
@@ -420,6 +422,8 @@ fn draft(store: &Store, saved: &[SvmFile], p: &ProposalPayload, stint: i64) -> R
             ("lap", best.map(|t| lap_text(t, for_file)).unwrap_or_default()),
             ("feel", feel_text(tg.front, tg.rear, tg.fast)),
             ("changes", changes.clone()),
+            ("variant", String::new()),
+            ("build", build.clone()),
         ])
     };
     let templates: HashMap<String, String> = store.setting("templates").map_err(err)?.unwrap_or_default();

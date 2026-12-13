@@ -1,6 +1,7 @@
 /* Setup file names and garage notes from templates.
    Fields: {track} {car} {class} {date} {time} {n} {stint} {lap} {feel}
-   {changes}.  A field that is known but empty is dropped together with the
+   {changes} {variant} {build} ({variant}: the pack trim, empty for working
+   setups; {build}: the installed game build).  A field that is known but empty is dropped together with the
    separator before it (or after it, at the start); unknown fields stay as
    typed.  `{car}` is the car model, never the team.  */
 
@@ -8,6 +9,7 @@ use std::collections::HashMap;
 
 // A leading underscore pins working setups to the top of LMU's garage list.
 pub const WORK_NAME: &str = "_work {track} {car} {n}";
+pub const FINAL_NAME: &str = "{track} {car} {variant} {date}";
 pub const NOTES: &str = "From stint {stint} ({lap}), {feel}. {changes}";
 
 const MODELS: &[(&str, &str)] = &[
@@ -88,7 +90,8 @@ fn pieces(template: &str) -> Vec<Piece<'_>> {
 
 pub fn render(template: &str, fields: &HashMap<&str, String>) -> String {
     let mut out = String::new();
-    let mut drop_next_sep = true;
+    // Set only by an empty field: the template's own leading "_" pins working names.
+    let mut drop_next_sep = false;
     for piece in pieces(template) {
         match piece {
             Piece::Text(t) => {
