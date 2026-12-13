@@ -8,6 +8,16 @@
    back to the steering sign when barely turning.  Signing by yaw keeps a
    countersteer correction reading as oversteer.
 
+   Overdrive: lock added past the front tyres' peak raises ua without raising
+   lateral g, so it measures the driving more than the car.  At the apex
+   (Mid), where lateral g plateaus, each sample's balance is the least ua
+   (smoothed over OVERDRIVE_SMOOTH) at which the apex had already reached at
+   least its lateral g; the ua above that is overdrive.  Entry and exit keep
+   the raw ua: there g builds or falls, and the envelope would only track
+   noise dips.  On 91 identical-setup stint pairs this cut apex
+   stint-to-stint spread from 0.29 to 0.22 deg (slow) and 0.19 to 0.06 deg
+   (fast).
+
    Each pass yields one PhaseObs per phase with at least MIN_PHASE_WEIGHT
    samples of weight, carrying the variance of its median.  Cells pool passes
    with a DerSimonian–Laird random-effects mean (τ² ≥ TAU2_MIN), so one long
@@ -39,11 +49,15 @@ const OVERSHOOT_MAX_UA_DEG: f64 = -0.3;
 // Weighted share of a phase spent on SurfaceTypes == 5 before the whole pass is
 // flagged as on-kerb; brief apex grazes do not bias the phase median.
 const KERB_PASS_SHARE: f64 = 0.08;
+// Samples (0.5 s) ua is smoothed over before the overdrive envelope.
+const OVERDRIVE_SMOOTH: usize = 25;
 
 #[derive(Debug, Clone)]
 pub struct SampleBalance {
     // Understeer angle, deg.
     pub ua: Vec<f64>,
+    // The same smoothed over OVERDRIVE_SMOOTH.
+    pub ua_smooth: Vec<f64>,
     // Neutral-car yaw rate, rad/s.
     pub r_ref: Vec<f64>,
     pub countersteer: Vec<bool>,
@@ -91,7 +105,8 @@ impl SampleBalance {
                 front_push[i] = d_steer > PUSH_MIN_DSTEER_DEG_S && d_lat <= PUSH_MAX_DLAT_G_S;
             }
         }
-        Self { ua, r_ref, countersteer, front_push, yaw_overshoot }
+        let ua_smooth = crate::metrics::stats::moving_average(&ua, OVERDRIVE_SMOOTH);
+        Self { ua, ua_smooth, r_ref, countersteer, front_push, yaw_overshoot }
     }
 
     // r_ref − r (rad/s) per sample.
@@ -112,9 +127,13 @@ pub struct PhaseObs {
     pub a_lat_mean: Gs,
     pub a_lat_p95: Gs,
     pub a_lon: Gs,
+    // Overdrive-free understeer angle (median).
     pub ua: Degrees,
     // Variance of the ua median, deg².
     pub ua_var: f64,
+    // Median lock past the peak, in ua degrees.
+    #[serde(default)]
+    pub overdrive: Degrees,
     pub countersteer_s: Seconds,
     pub tc_s: Seconds,
     #[serde(default)]
@@ -136,6 +155,14 @@ fn median_var(x: &[f64], w: &[f64]) -> f64 {
     (mad * mad * std::f64::consts::FRAC_PI_2 / n_eff).max(NOISE_FLOOR)
 }
 
+/* Per sample (time order, one phase): the least `ua` among this and earlier
+   samples whose |a_lat| is at least this one's.  */
+pub fn overdrive_free(ua: &[f64], a_lat: &[f64]) -> Vec<f64> {
+    (0..ua.len())
+        .map(|n| (0..=n).filter(|&m| a_lat[m].abs() >= a_lat[n].abs()).map(|m| ua[m]).fold(f64::INFINITY, f64::min))
+        .collect()
+}
+
 pub fn observe(
     sig: &Signals,
     per: &SampleBalance,
@@ -150,7 +177,7 @@ pub fn observe(
                 .idx
                 .clone()
                 .zip(pass.weight(phase))
-                .filter(|&(i, &wt)| wt > 0.0 && per.ua[i].is_finite())
+                .filter(|&(i, &wt)| wt > 0.0 && per.ua_smooth[i].is_finite())
                 .map(|(i, &wt)| (i, wt))
                 .unzip();
             let total: f64 = w.iter().sum();
@@ -158,7 +185,9 @@ pub fn observe(
                 return None;
             }
             let pick = |xs: &[f64]| -> Vec<f64> { sel.iter().map(|&i| xs[i]).collect() };
-            let ua = pick(&per.ua);
+            // Lock goes past the peak where lateral g plateaus: at the apex.
+            let ua = if phase == CornerPhase::Mid { overdrive_free(&pick(&per.ua_smooth), &pick(&sig.a_lat)) } else { pick(&per.ua) };
+            let overdrive: Vec<f64> = pick(&per.ua_smooth).iter().zip(&ua).map(|(s, c)| (s - c).max(0.0)).collect();
             let abs_lat: Vec<f64> = sel.iter().map(|&i| sig.a_lat[i].abs()).collect();
             let weighted_secs = |flag: &dyn Fn(usize) -> bool| {
                 Seconds::new(sel.iter().zip(&w).filter(|(&i, _)| flag(i)).map(|(_, wt)| wt).sum::<f64>() * DT)
@@ -175,6 +204,7 @@ pub fn observe(
                 a_lon: Gs::new(weighted_mean(&pick(&sig.a_lon), &w)?),
                 ua: Degrees::new(weighted_quantile(&ua, &w, 0.5)?),
                 ua_var: median_var(&ua, &w),
+                overdrive: Degrees::new(weighted_quantile(&overdrive, &w, 0.5)?),
                 countersteer_s: weighted_secs(&|i| per.countersteer[i]),
                 tc_s: weighted_secs(&|i| sig.tc[i]),
                 front_push_s: weighted_secs(&|i| per.front_push[i]),
@@ -201,8 +231,12 @@ pub fn observe(
 pub struct CellStats {
     pub cell: BalanceCell,
     pub passes: usize,
+    // Overdrive-free (PhaseObs::ua).
     pub ua: Degrees,
     pub ua_se: Degrees,
+    // Mean over passes of PhaseObs::overdrive.
+    #[serde(default)]
+    pub overdrive: Degrees,
     // Median over passes of each pass's p95 |a_lat|.
     pub a_lat_p95: Gs,
     pub v_min: MetersPerSec,
@@ -275,6 +309,7 @@ pub fn aggregate<'a>(obs: impl IntoIterator<Item = &'a PhaseObs> + Clone) -> Vec
                 passes: sel.len(),
                 ua: Degrees::new(ua),
                 ua_se: Degrees::new(se),
+                overdrive: Degrees::new(mean(&col(&|o| o.overdrive.raw()))?),
                 a_lat_p95: Gs::new(median(&col(&|o| o.a_lat_p95.raw()))?),
                 v_min: MetersPerSec::new(median(&col(&|o| o.v_min.raw()))?),
                 a_lon: Gs::new(weighted_mean(&col(&|o| o.a_lon.raw()), &col(&|o| o.weight))?),

@@ -152,6 +152,7 @@ fn cells() -> Vec<CellStats> {
             passes: 20,
             ua: Degrees::new(ua),
             ua_se: Degrees::new(0.05),
+            overdrive: Degrees::ZERO,
             a_lat_p95: Gs::new(lat),
             v_min: MetersPerSec::from_kmh(if band == SpeedBand::Low { 90.0 } else { 180.0 }),
             a_lon: Gs::new(lon),

@@ -460,3 +460,13 @@ fn real_wheelspin_is_higher_while_tc_cuts() {
     assert!(m_on > m_off, "TC cutting showed no more wheelspin");
     assert!((0.0..0.08).contains(&m_off), "median slip without TC {m_off}");
 }
+
+/* Lock wound on at 1.4 g without more lateral g is overdrive: the apex keeps
+   the 0.6 deg it had when it first reached 1.4 g, and a later, lower-g sample
+   takes the least ua already seen at that g or more.  */
+#[test]
+fn overdrive_free_keeps_the_least_understeer_that_reached_each_lateral_g() {
+    let ua = [0.2, 0.4, 0.6, 1.5, 2.0, 0.5];
+    let a_lat = [0.5, 1.0, 1.4, 1.4, -1.4, 0.8];
+    assert_eq!(crate::metrics::balance::overdrive_free(&ua, &a_lat), vec![0.2, 0.4, 0.6, 0.6, 0.6, 0.4]);
+}
