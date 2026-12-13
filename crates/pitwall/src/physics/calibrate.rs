@@ -14,7 +14,12 @@
    (predicting no difference between setups) on the same pairs: balance by
    cross-validated understeer error (UA_MARGIN_DEG); grip by predicted apex
    speed change against measured v_min (SPEED_MARGIN), the quantity the
-   planner's objective rests on; traction by slow-exit a_lon.  */
+   planner's objective rests on; traction by slow-exit a_lon.
+
+   A car's own calibration starts from its class fitted without the car's
+   pairs, so its cross-validated accuracy never rests on pairs the start
+   already saw, and it is kept only when it beats that class model on the
+   car's pairs (all held out from it) by more than MIN_TERM_GAIN.  */
 
 use serde::{Deserialize, Serialize};
 
@@ -229,6 +234,9 @@ pub struct ClassCalibration {
     pub traction: DeltaReport,
     // Knobs left at a bound by the final fit.
     pub pinned: Vec<String>,
+    // Per-car entries: the class model fitted without this car, scored on its pairs.
+    #[serde(default)]
+    pub class_on_car: Option<HoldoutReport>,
 }
 
 impl ClassCalibration {
@@ -286,5 +294,24 @@ pub fn calibrate_from(class: CarClass, start: VehicleParams, pairs: &[GroupedPai
         corner_speed: evaluate_corner_speed(&QssModel::with_terms(params, terms), &all),
         traction: evaluate_traction(&QssModel::with_terms(params, terms), &all),
         params,
+        class_on_car: None,
     }
+}
+
+/* A car's calibration from its own pairs, started from the class fitted on
+   `others` (the class's pairs of every other car); None when it does not beat
+   that class model on the car's pairs, or when no other car exists (the class
+   calibration is then the car's own).  */
+pub fn calibrate_car(class: CarClass, others: &[GroupedPair], car: &[GroupedPair], folds: usize) -> (Option<ClassCalibration>, HoldoutReport) {
+    let (start, terms) = if others.is_empty() {
+        (VehicleParams::for_class(class), Terms::ALL)
+    } else {
+        let c = calibrate_class(class, others, folds);
+        (c.params, c.terms)
+    };
+    let car_all: Vec<HoldoutPair> = car.iter().map(|p| p.pair).collect();
+    let class_on_car = evaluate_holdout(&QssModel::with_terms(start, terms), &car_all);
+    let own = ClassCalibration { class_on_car: Some(class_on_car), ..calibrate_from(class, start, car, folds) };
+    let keep = !others.is_empty() && own.calibrated.score() < class_on_car.score() - MIN_TERM_GAIN;
+    (keep.then_some(own), class_on_car)
 }

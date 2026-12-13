@@ -307,9 +307,8 @@ mod tests {
     use super::{holdout_pairs, GroupedPair, Stint};
     use crate::chassis::CarClass;
     use crate::metrics::analyse_stint;
-    use crate::physics::calibrate::{calibrate_class, calibrate_from, DEFAULT_FOLDS};
+    use crate::physics::calibrate::{calibrate_car, calibrate_class, DEFAULT_FOLDS};
     use crate::physics::calibration::{CalibrationSet, CALIBRATION_FILE};
-    use crate::physics::VehicleParams;
     use crate::telemetry::duckdb::DuckDbRecording;
     use crate::telemetry::TelemetrySource;
     use crate::testdata::{local_liveries, local_recordings};
@@ -382,11 +381,17 @@ mod tests {
             set.classes.insert(*class, cal);
         }
         for ((class, sig), pairs) in by_car.iter().filter(|(_, p)| p.len() >= MIN_CLASS_PAIRS) {
-            let start = set.classes.get(class).map_or_else(|| VehicleParams::for_class(*class), |c| c.params);
-            let cal = calibrate_from(*class, start, pairs, DEFAULT_FOLDS);
+            let mine: std::collections::BTreeSet<usize> = pairs.iter().map(|p| p.group).collect();
+            let others: Vec<GroupedPair> = by_class.get(class).into_iter().flatten().filter(|p| !mine.contains(&p.group)).copied().collect();
+            let (cal, class_on_car) = calibrate_car(*class, &others, pairs, DEFAULT_FOLDS);
             let names: std::collections::BTreeSet<&str> =
                 stints.iter().filter(|s| s.key.signature == *sig).map(|s| s.car_name.as_str()).collect();
-            println!("\nCAR {class:?} {sig} ({}): {} pairs", names.into_iter().collect::<Vec<_>>().join(", "), pairs.len());
+            println!("\nCAR {class:?} {sig} ({}): {} pairs, {} of other cars", names.into_iter().collect::<Vec<_>>().join(", "), pairs.len(), others.len());
+            println!("  class without it {class_on_car:?} score {:.4}", class_on_car.score());
+            let Some(cal) = cal else {
+                println!("  not kept: {}", if others.is_empty() { "the only car of its class" } else { "does not beat the class" });
+                continue;
+            };
             println!("  no change  {:?} score {:.4}", cal.no_change, cal.no_change.score());
             println!("  calibrated {:?} score {:.4}", cal.calibrated, cal.calibrated.score());
             println!("  lambda {} pinned {:?} {:?}", cal.lambda, cal.pinned, cal.verification());
