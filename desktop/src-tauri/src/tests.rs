@@ -49,10 +49,16 @@ fn empty_description_is_kept_and_empty_name_is_not() {
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let app = Arc::new(App::open(root.join("pitwall.duckdb"), None, None).unwrap());
-    post(&app, "/api/settings", json!({"templates": {"name": "{track} {n}", "notes": "from {stint}"}}));
-    let s = post(&app, "/api/settings", json!({"templates": {"name": "  ", "notes": ""}}));
+    post(&app, "/api/settings", json!({"templates": {"name": "{track} {n}", "final": "{track} {variant} b{build}", "notes": "from {stint}"},
+                                        "cleanup_working": false, "single_working_slot": true}));
+    let saved = get(&app, "/api/settings");
+    assert_eq!(saved["templates"]["final"], "{track} {variant} b{build}");
+    assert_eq!(saved["cleanup_working"], false);
+    assert_eq!(saved["single_working_slot"], true);
+    let s = post(&app, "/api/settings", json!({"templates": {"name": "  ", "final": "  ", "notes": ""}}));
     assert_eq!(s["templates"]["notes"], "");
     assert!(s["templates"]["name"].is_null());
+    assert!(s["templates"]["final"].is_null());
     assert_eq!(get(&app, "/api/settings")["templates"]["notes"], "");
     drop(app);
     let _ = std::fs::remove_dir_all(&root);
@@ -133,13 +139,41 @@ fn every_route_answers_on_real_recordings() {
         assert!(written.starts_with(paths.settings()) && written.is_file(), "{}", written.display());
         assert!(written.file_name().unwrap().to_string_lossy().contains(" test "));
         // Recorded as a working setup whose bytes on disk are still the ones written.
-        let working = app.store().prune_candidates(None).unwrap();
-        assert!(working.iter().any(|c| c.path == written && !c.modified_in_garage), "{working:?}");
+        let working = get(&app, "/api/working-setups")["working"].as_array().unwrap().clone();
+        assert!(working.iter().any(|c| c["file"] == w["file"] && c["modified"] == false), "{working:?}");
+        assert_eq!(get(&app, "/api/settings")["working_count"], working.len());
 
-        // Finalize: three trims named after the final template, the working write offered for cleanup.
+        // Single working slot overwrites the untouched working file in place, and falls back to a new file if edited in garage.
+        post(&app, "/api/settings", json!({"single_working_slot": true}));
+        let w2 = post(&app, "/api/write", json!({"stint": id, "signature": pr["signature"]}));
+        assert_eq!(w2["file"], w["file"], "single_working_slot did not reuse the untouched slot");
+        assert_eq!(get(&app, "/api/working-setups")["working"].as_array().unwrap().len(), 1);
+        let edited_bytes = format!("{}// garage tweak\r\n", std::fs::read_to_string(&written).unwrap());
+        std::fs::write(&written, edited_bytes).unwrap();
+        let w3 = post(&app, "/api/write", json!({"stint": id, "signature": pr["signature"]}));
+        assert_ne!(w3["file"], w["file"], "single_working_slot clobbered a garage-edited file");
+        post(&app, "/api/settings", json!({"single_working_slot": false}));
+
+        // Working cleanup skips the garage-edited file unless forced, and deletes the untouched one.
+        let ws = get(&app, "/api/working-setups")["working"].as_array().unwrap().clone();
+        let edited_id = ws.iter().find(|c| c["modified"] == true).unwrap()["id"].as_i64().unwrap();
+        let fresh_id = ws.iter().find(|c| c["modified"] == false).unwrap()["id"].as_i64().unwrap();
+        let cln = post(&app, "/api/working-cleanup", json!({"prune": [edited_id, fresh_id]}));
+        assert_eq!(cln["pruned"].as_array().unwrap().len(), 1);
+        assert_eq!(cln["skipped"].as_array().unwrap().len(), 1);
+        assert!(written.is_file(), "garage-edited working file was deleted without force");
+        post(&app, "/api/working-cleanup", json!({"prune": [edited_id], "force": [edited_id]}));
+        assert!(!written.exists());
+
+        // Write one clean working setup again for Finalize to clean up alongside writing the pack.
+        let w = post(&app, "/api/write", json!({"stint": id, "signature": pr["signature"]}));
+        let written = PathBuf::from(w["path"].as_str().unwrap());
+
+        // Finalize: three trims named after the final template, Safe carries a Why summary, working write offered for cleanup.
         let pk = get(&app, &format!("/api/pack?stint={id}"));
         let trims = pk["trims"].as_array().unwrap();
         assert_eq!(trims.iter().map(|t| t["label"].as_str().unwrap()).collect::<Vec<_>>(), ["Quali", "Race", "Safe"]);
+        assert!(trims[2]["why"]["headline"].is_string(), "Safe trim missing Why summary: {}", trims[2]);
         for t in trims {
             assert!(t["file"].as_str().is_some_and(|f| f.contains(t["label"].as_str().unwrap())), "{t}");
             println!("{}: {}", t["label"], t["changes"].as_array().unwrap().iter().map(|c| format!("{} {}→{}", c["name"], c["before_text"], c["after_text"])).collect::<Vec<_>>().join(", "));

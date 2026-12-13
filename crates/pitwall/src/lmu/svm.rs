@@ -215,6 +215,16 @@ impl SvmFile {
         f.write_all(&self.bytes())?;
         Ok(path.to_path_buf())
     }
+
+    // Overwrites `path` in place; callers must hash-verify ownership first.
+    pub fn write_replace(&self, path: impl AsRef<Path>) -> Result<PathBuf, SvmError> {
+        let path = path.as_ref();
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(path, self.bytes())?;
+        Ok(path.to_path_buf())
+    }
 }
 
 /* Share of the setup's adjustable settings whose index and label equal the

@@ -12,7 +12,7 @@ use pitwall::lmu::builds::format_recording_time;
 use pitwall::lmu::scales::{model_of, CarScales};
 use pitwall::lmu::svm::{best_match, next_free_name, SvmFile};
 use pitwall::lmu::templates::{car_name, feel_text, lap_text, render, short_track, short_tracks, FINAL_NAME, NOTES, WORK_NAME};
-use pitwall::lmu::writer::{revision_name, write_proposal, WriteError, MIN_TEMPLATE_SCORE};
+use pitwall::lmu::writer::{revision_name, slot_name, write_proposal, write_proposal_named, write_proposal_replace, WriteError, MIN_TEMPLATE_SCORE};
 use pitwall::metrics::METRICS_VERSION;
 use pitwall::opt::pack::Trim;
 use pitwall::opt::solve::Toggles;
@@ -22,7 +22,7 @@ use pitwall::screens::history::{facts, lap_rows, session_stints, sessions, Sessi
 use pitwall::screens::setup::{histograms, pack, proposal, ChangeRow, KerbFilter, ProposalPayload};
 use pitwall::setup::CarSetup;
 use pitwall::screens::trackmap::track_map;
-use pitwall::store::{Rating, SetupRole, Store, StoredStint};
+use pitwall::store::{PruneCandidate, Rating, SetupRole, Store, StoredStint};
 use pitwall::units::Degrees;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -158,6 +158,13 @@ pub fn call(app: &Arc<App>, path: &str, body: Option<Value>) -> Reply {
             &field::<Vec<Trim>>(&b, "trims")?,
             &field::<Vec<i64>>(&b, "prune")?,
             &field::<Vec<i64>>(&b, "force").unwrap_or_default(),
+            b.get("lock_fingerprint").and_then(Value::as_bool).unwrap_or(false),
+        ),
+        ("/api/working-setups", None) => working_setups(app),
+        ("/api/working-cleanup", Some(b)) => working_cleanup(
+            app,
+            &field::<Vec<i64>>(&b, "prune")?,
+            &field::<Vec<i64>>(&b, "force").unwrap_or_default(),
         ),
         ("/api/livery", Some(b)) => livery(app, &field::<String>(&b, "livery")?, &field::<String>(&b, "vehicle")?),
         ("/api/import", Some(_)) => Ok(json!({"imported": app.import_now()?})),
@@ -175,7 +182,7 @@ pub fn call(app: &Arc<App>, path: &str, body: Option<Value>) -> Reply {
                 }
                 if let Some(t) = b.get("templates").and_then(Value::as_object) {
                     let mut templates: HashMap<String, String> = store.setting("templates").map_err(err)?.unwrap_or_default();
-                    for k in ["name", "notes"] {
+                    for k in ["name", "final", "notes"] {
                         if let Some(v) = t.get(k).and_then(Value::as_str) {
                             templates.insert(k.to_string(), v.trim().to_string());
                         }
@@ -183,6 +190,11 @@ pub fn call(app: &Arc<App>, path: &str, body: Option<Value>) -> Reply {
                     // An empty name falls back to the default (a file needs one); empty notes stay empty.
                     templates.retain(|k, v| k == "notes" || !v.is_empty());
                     store.put_setting("templates", &templates).map_err(err)?;
+                }
+                for key in ["cleanup_working", "single_working_slot"] {
+                    if let Some(v) = b.get(key).and_then(Value::as_bool) {
+                        store.put_setting(key, &v).map_err(err)?;
+                    }
                 }
             }
             settings(app)
@@ -354,6 +366,9 @@ fn settings(app: &App) -> Reply {
         .map(|f| json!({"car_key": f.signature, "car_name": f.car_name, "car_class": class_of(&f.signature), "layout": f.layout,
                         "created_at": format_recording_time(f.locked_at)}))
         .collect();
+    let cleanup_working: bool = store.setting("cleanup_working").map_err(err)?.unwrap_or(true);
+    let single_working_slot: bool = store.setting("single_working_slot").map_err(err)?.unwrap_or(false);
+    let working_count = store.prune_candidates(None).map_err(err)?.len();
     let st = app.status().clone();
     Ok(json!({
         "units": units,
@@ -364,6 +379,9 @@ fn settings(app: &App) -> Reply {
         "fingerprints": fps,
         "recomputing": st.recomputing,
         "recomputed": st.recomputed,
+        "cleanup_working": cleanup_working,
+        "single_working_slot": single_working_slot,
+        "working_count": working_count,
         "templates": {"name": templates.get("name"), "final": templates.get("final"), "notes": templates.get("notes"),
                       "default_name": WORK_NAME, "default_final": FINAL_NAME, "default_notes": NOTES},
     }))
@@ -396,8 +414,21 @@ struct Draft {
     name: String,
     file_fields: HashMap<&'static str, String>,
     notes: String,
+    single_slot: bool,
+    // Latest untouched working file in the template folder when single_working_slot is enabled.
+    replace: Option<(i64, PathBuf)>,
     // Where it would be written, or why it cannot be.
     file: Result<PathBuf, String>,
+}
+
+fn reusable_slot(store: &Store, base: &StoredStint, folder: Option<&PathBuf>) -> Result<Option<(i64, PathBuf)>, String> {
+    let Some(dir) = folder else { return Ok(None) };
+    let candidates = store.prune_candidates(Some((&base.signature, &base.meta.layout))).map_err(err)?;
+    Ok(candidates
+        .into_iter()
+        .rev()
+        .find(|c| !c.modified_in_garage && c.path.parent() == Some(dir.as_path()))
+        .map(|c| (c.id, c.path)))
 }
 
 fn draft(store: &Store, saved: &[SvmFile], p: &ProposalPayload, stint: i64) -> Result<Draft, String> {
@@ -411,11 +442,17 @@ fn draft(store: &Store, saved: &[SvmFile], p: &ProposalPayload, stint: i64) -> R
     let changes = changes_text(&p.changes);
     let feel = feel_text(tg.front, tg.rear, tg.fast);
     let templates: HashMap<String, String> = store.setting("templates").map_err(err)?.unwrap_or_default();
+    let single_slot: bool = store.setting("single_working_slot").map_err(err)?.unwrap_or(false);
     let name = templates.get("name").map_or(WORK_NAME, String::as_str).to_string();
     let notes = render(templates.get("notes").map_or(NOTES, String::as_str), &naming.fields(false, &feel, &changes, ""));
     let file_fields = naming.fields(true, &feel, &changes, "");
-    let file = naming.file(&name, &file_fields);
-    Ok(Draft { base, proposed, scales, name, file_fields, notes, file })
+    let replace = if single_slot { reusable_slot(store, &base, naming.folder.as_ref())? } else { None };
+    let file = match (&replace, single_slot) {
+        (Some((_, path)), true) => Ok(path.clone()),
+        (None, true) => naming.file_slot(&name, &file_fields),
+        _ => naming.file(&name, &file_fields),
+    };
+    Ok(Draft { base, proposed, scales, name, file_fields, notes, single_slot, replace, file })
 }
 
 // "Rear wing 5 → 3: less; …" for the {changes} field.
@@ -429,6 +466,27 @@ fn changes_text(rows: &[ChangeRow]) -> String {
         .join("; ")
 }
 
+fn working_row(c: &PruneCandidate) -> Value {
+    json!({
+        "id": c.id,
+        "file": c.path.file_name().map(|n| n.to_string_lossy().into_owned()),
+        "folder": c.path.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()),
+        "modified": c.modified_in_garage,
+        "written_at": format_recording_time(c.written_at),
+    })
+}
+
+fn working_setups(app: &App) -> Reply {
+    let working: Vec<Value> = app.store().prune_candidates(None).map_err(err)?.iter().map(working_row).collect();
+    Ok(json!({"working": working}))
+}
+
+fn working_cleanup(app: &App, prune: &[i64], force: &[i64]) -> Reply {
+    let report = app.store().prune(prune, force).map_err(err)?;
+    let names = |v: &[PathBuf]| v.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).collect::<Vec<_>>();
+    Ok(json!({"pruned": names(&report.pruned), "skipped": names(&report.skipped)}))
+}
+
 /* The Finalize dialog for `stint`: each trim's changes and file name, and
    the working setups of its car and layout that cleanup may delete.  */
 fn pack_view(app: &App, stint: i64) -> Reply {
@@ -437,28 +495,24 @@ fn pack_view(app: &App, stint: i64) -> Reply {
     let p = pack(&store, &saved, stint).map_err(err)?.ok_or("no such stint")?;
     let naming = Naming::of(&store, &saved, &p.base)?;
     let templates: HashMap<String, String> = store.setting("templates").map_err(err)?.unwrap_or_default();
+    let cleanup_working: bool = store.setting("cleanup_working").map_err(err)?.unwrap_or(true);
     let name = templates.get("final").map_or(FINAL_NAME, String::as_str);
     let trims: Vec<Value> = p
         .trims
         .iter()
         .map(|t| {
             let file = naming.file(name, &naming.fields(true, "", "", t.label));
-            json!({"trim": t.trim, "label": t.label, "changes": t.changes,
+            json!({"trim": t.trim, "label": t.label, "changes": t.changes, "why": t.why,
                    "file": file.as_ref().ok().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()), "error": file.err()})
         })
         .collect();
-    let working: Vec<Value> = p
-        .working
-        .iter()
-        .map(|c| json!({"id": c.id, "file": c.path.file_name().map(|n| n.to_string_lossy().into_owned()), "modified": c.modified_in_garage,
-                        "written_at": format_recording_time(c.written_at)}))
-        .collect();
-    Ok(json!({"stint": p.stint_id, "trims": trims, "working": working}))
+    let working: Vec<Value> = p.working.iter().map(working_row).collect();
+    Ok(json!({"stint": p.stint_id, "trims": trims, "working": working, "cleanup_working": cleanup_working}))
 }
 
 /* Writes the chosen trims as final setups next to the car's saved setup,
    then deletes the chosen working setups (pitwall::store::Store::prune).  */
-fn pack_write(app: &App, stint: i64, trims: &[Trim], prune: &[i64], force: &[i64]) -> Reply {
+fn pack_write(app: &App, stint: i64, trims: &[Trim], prune: &[i64], force: &[i64], lock_fingerprint: bool) -> Reply {
     let saved = app.saved_setups();
     let store = app.store();
     let p = pack(&store, &saved, stint).map_err(err)?.ok_or("no such stint")?;
@@ -471,8 +525,12 @@ fn pack_write(app: &App, stint: i64, trims: &[Trim], prune: &[i64], force: &[i64
         let changes = changes_text(&t.changes);
         let notes = format!("{}. {}", t.label, render(notes_tpl, &naming.fields(false, "", &changes, t.label)));
         let w = write_proposal(&saved, &p.base.meta.setup, &t.setup, &p.scales, name, &naming.fields(true, "", &changes, t.label), &notes).map_err(err)?;
-        store.record_written(&p.base, &w, &t.setup, SetupRole::Final).map_err(err)?;
+        store.record_written(&p.base, &w, &t.setup, SetupRole::Final, Some(t.label)).map_err(err)?;
         written.push(w.path.file_name().map(|n| n.to_string_lossy().into_owned()));
+    }
+    if lock_fingerprint {
+        store.lock_fingerprint(&p.base).map_err(err)?;
+        store.set_sliders(&p.base.file_name, Sliders::default()).map_err(err)?;
     }
     let report = store.prune(prune, force).map_err(err)?;
     let names = |v: &[PathBuf]| v.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).collect::<Vec<_>>();
@@ -529,6 +587,11 @@ impl Naming {
         let folder = self.folder.as_ref().ok_or_else(|| WriteError::NoTemplate.to_string())?;
         Ok(next_free_name(folder, |n| revision_name(name, fields, n)))
     }
+
+    fn file_slot(&self, name: &str, fields: &HashMap<&'static str, String>) -> Result<PathBuf, String> {
+        let folder = self.folder.as_ref().ok_or_else(|| WriteError::NoTemplate.to_string())?;
+        Ok(next_free_name(folder, |n| slot_name(name, fields, n)))
+    }
 }
 
 /* Writes the proposal shown for `stint` next to its car's saved setup,
@@ -545,11 +608,26 @@ fn write(app: &App, stint: i64, signature: &str) -> Reply {
     }
     let d = draft(&store, &saved, &p, stint)?;
     d.file.as_ref().map_err(String::clone)?;
-    let written = write_proposal(&saved, &d.base.meta.setup, &d.proposed, &d.scales, &d.name, &d.file_fields, &d.notes).map_err(err)?;
-    store.record_written(&d.base, &written, &d.proposed, SetupRole::Working).map_err(err)?;
+    let written = match (&d.replace, d.single_slot) {
+        (Some((old_id, target)), true) => {
+            let w = write_proposal_replace(&saved, &d.base.meta.setup, &d.proposed, &d.scales, target, &d.notes).map_err(err)?;
+            store.replace_working(*old_id, &d.base, &w, &d.proposed).map_err(err)?;
+            w
+        }
+        (None, true) => {
+            let w = write_proposal_named(&saved, &d.base.meta.setup, &d.proposed, &d.scales, |n| slot_name(&d.name, &d.file_fields, n), &d.notes).map_err(err)?;
+            store.record_written(&d.base, &w, &d.proposed, SetupRole::Working, None).map_err(err)?;
+            w
+        }
+        _ => {
+            let w = write_proposal(&saved, &d.base.meta.setup, &d.proposed, &d.scales, &d.name, &d.file_fields, &d.notes).map_err(err)?;
+            store.record_written(&d.base, &w, &d.proposed, SetupRole::Working, None).map_err(err)?;
+            w
+        }
+    };
     Ok(json!({
         "file": written.path.file_name().map(|n| n.to_string_lossy().into_owned()),
         "folder": written.path.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()),
-        "path": written.path, "changes": p.changes.len(),
+        "path": written.path, "changes": p.changes.len(), "role": "working",
     }))
 }

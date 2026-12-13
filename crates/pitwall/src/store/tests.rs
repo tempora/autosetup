@@ -366,17 +366,17 @@ fn cleanup_deletes_only_untouched_working_setups() {
     std::fs::create_dir_all(&track).unwrap();
     let own = track.join("my setup.svm");
     std::fs::write(&own, b"[GENERAL]\r\nNotes=\"mine\"\r\n").unwrap();
-    let write = |name: &str, role: SetupRole| {
+    let write = |name: &str, role: SetupRole, variant: Option<&str>| {
         let p = track.join(name);
         let bytes = format!("[GENERAL]\r\nNotes=\"{name}\"\r\n").into_bytes();
         std::fs::write(&p, &bytes).unwrap();
         let w = Written { path: p.clone(), template: Some(own.clone()), changes: Vec::new(), missing: Vec::new(), bytes_hash: fnv1a64_hex(&bytes) };
-        (store.record_written(&stint, &w, &CarSetup::default(), role).unwrap(), p)
+        (store.record_written(&stint, &w, &CarSetup::default(), role, variant).unwrap(), p)
     };
-    let (untouched, p_untouched) = write("_work Slalom 1.svm", SetupRole::Working);
-    let (edited, p_edited) = write("_work Slalom 2.svm", SetupRole::Working);
-    let (gone, p_gone) = write("_work Slalom 3.svm", SetupRole::Working);
-    let (fin, p_final) = write("Slalom Race.svm", SetupRole::Final);
+    let (untouched, p_untouched) = write("_work Slalom 1.svm", SetupRole::Working, None);
+    let (edited, p_edited) = write("_work Slalom 2.svm", SetupRole::Working, None);
+    let (gone, p_gone) = write("_work Slalom 3.svm", SetupRole::Working, None);
+    let (fin, p_final) = write("Slalom Race.svm", SetupRole::Final, Some("Race"));
     std::fs::write(&p_edited, b"[GENERAL]\r\nNotes=\"tweaked in the garage\"\r\n").unwrap();
     std::fs::remove_file(&p_gone).unwrap();
 
@@ -392,6 +392,15 @@ fn cleanup_deletes_only_untouched_working_setups() {
     assert_eq!(r.pruned, [p_edited.clone()]);
     assert!(!p_edited.exists() && p_final.exists() && own.exists());
     assert!(store.prune_candidates(None).unwrap().is_empty());
+
+    // Single-slot replacement marks the old row pruned and tracks the new bytes_hash.
+    let (slot1, p_slot) = write("_work Slalom.svm", SetupRole::Working, None);
+    let updated = b"[GENERAL]\r\nNotes=\"revision 2\"\r\n";
+    std::fs::write(&p_slot, updated).unwrap();
+    let w2 = Written { path: p_slot.clone(), template: Some(own.clone()), changes: Vec::new(), missing: Vec::new(), bytes_hash: fnv1a64_hex(updated) };
+    let slot2 = store.replace_working(slot1, &stint, &w2, &CarSetup::default()).unwrap();
+    let c = store.prune_candidates(Some((&stint.signature, &stint.meta.layout))).unwrap();
+    assert_eq!(c.iter().map(|c| (c.id, c.modified_in_garage)).collect::<Vec<_>>(), [(slot2, false)]);
 }
 
 /* The Safe trim on the Porsche 911 GT3 R's latest stints per layout,

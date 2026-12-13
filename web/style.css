@@ -119,6 +119,26 @@ button, input { font: inherit; color: inherit; }
 .dlg pre { white-space: pre-wrap; font: inherit; font-size: 13px; color: var(--ink2); background: var(--panel2); padding: 10px 12px; margin: 8px 0; }
 .dlg .acts { display: flex; gap: 8px; margin-top: 10px; }
 .dlg .why-head { color: var(--cream); font-size: 15px; }
+.dlg.pack-dlg { width: min(620px, calc(100vw - 48px)); }
+.pack-sub { font-size: 13px; color: var(--ink3); margin: -6px 0 12px; }
+.pack-list { display: grid; gap: 8px; }
+.pack-item { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; align-items: start; padding: 10px 12px; background: var(--panel2); border-radius: 0 14px 14px 14px; cursor: pointer; }
+.pack-item.off { opacity: .55; cursor: default; }
+.pack-item input, .pack-work input { margin: 3px 0 0; accent-color: var(--yellow); cursor: pointer; }
+.pack-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; min-width: 0; }
+.pack-head b { font-weight: 500; color: var(--cream); }
+.pack-file { font-size: 12.5px; color: var(--ink2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pack-err { font-size: 12.5px; color: var(--red); }
+.pack-diffs { grid-column: 2; font-size: 12.5px; color: var(--ink3); display: grid; gap: 2px; }
+.pack-why { grid-column: 2; display: flex; align-items: baseline; gap: 10px; font-size: 12.5px; color: var(--ink2); margin-top: 2px; }
+.pack-work { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 7px 10px; border-top: 1px solid var(--line); font-size: 13px; cursor: pointer; }
+.pack-work:first-child { border-top: 0; }
+.pack-work .pw-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cream); }
+.pack-work .pw-sub { font-size: 12px; color: var(--ink3); margin-left: 8px; }
+.pack-badge { font-size: 11.5px; padding: 2px 8px; border-radius: 0 8px 8px 0; background: var(--panel2); color: var(--yellow); white-space: nowrap; }
+.pack-foot { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-top: 14px; }
+.pack-foot .btn { height: 40px; font-size: 14px; padding: 0 18px; }
+.pack-foot .btn:disabled { background: var(--panel2); color: var(--ink4); cursor: default; border-radius: 24px; }
 
 /* ---------- home ---------- */
 #s-home .work { grid-template-columns: minmax(0, 1fr) 400px; grid-template-rows: minmax(0, .55fr) minmax(0, .75fr) minmax(0, 1.1fr); grid-template-areas: "cont status" "cont week" "rec rec"; }
@@ -300,11 +320,12 @@ button, input { font: inherit; color: inherit; }
 .lock svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .status { font-size: 12.5px; color: var(--ink3); min-height: 1.35em; }
 .status.error { color: var(--red); }
-.foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 4px; }
-.foot .t { font-size: 26px; font-weight: 500; color: var(--blue); letter-spacing: -.02em; line-height: 1.05; }
+.foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-top: 4px; }
+.foot .t { font-size: 26px; font-weight: 500; color: var(--blue); letter-spacing: -.02em; line-height: 1.05; margin-right: auto; }
 .foot .t small { display: block; font-size: 12px; color: var(--ink3); font-weight: 400; letter-spacing: 0; }
+.finalize { height: 42px; padding: 0 14px; border-radius: 21px; font-size: 13.5px; }
 .write { display: inline-flex; align-items: center; gap: 10px; height: 50px; padding: 0 22px 0 18px; border: 0; border-radius: 25px; background: var(--cream); color: var(--bg); cursor: pointer; font-size: 15px; font-weight: 500;
-  transition: border-radius .4s var(--spring), transform .15s, background .3s; margin-left: auto; }
+  transition: border-radius .4s var(--spring), transform .15s, background .3s; }
 .write:hover:not(:disabled) { border-radius: 12px; } .write:active:not(:disabled) { transform: scale(.95); }
 .write svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; overflow: visible; }
 .write .sh2 { transition: transform .4s var(--spring); } .write:hover:not(:disabled) .sh2 { transform: translateX(2.5px); }

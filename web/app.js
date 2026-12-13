@@ -292,7 +292,7 @@ async function loadDriver() {
 const FOLDER = {install: "settings.f_install", telemetry: "settings.f_telemetry", settings: "settings.f_settings", database: "settings.f_database"};
 let confirmForget = null, dataStatus = "";
 async function loadSettings() { heading("h-settings", "gear", C.ink2, t("menu.settings")); try { S.settings = await api("/api/settings"); Object.assign(UNIT, S.settings.units); setShortTracks(S.settings.short_tracks); } catch (e) { showError(e.message); return; } renderSettings(); }
-async function putSettings(body) { try { S.settings = await api("/api/settings", body); Object.assign(UNIT, S.settings.units); } catch (e) { showError(e.message); return; } renderSettings(); if (body.units) { S.proposal = null; if (S.screen === "setup") await loadProposal(); } }
+async function putSettings(body) { try { S.settings = await api("/api/settings", body); Object.assign(UNIT, S.settings.units); } catch (e) { showError(e.message); return; } renderSettings(); if (body.units || body.single_working_slot !== undefined) { S.proposal = null; if (S.screen === "setup") await loadProposal(); } }
 const row = (label, mid, right) => { const r = el("div", {class: "row"}); r.append(el("span", {class: "k"}, label), mid || el("span"), right || el("span")); return r; };
 const sec = (title, ...rows) => { const s = el("div", {class: "sec"}); s.append(el("h3", {}, title), ...rows); return s; };
 const tb = (label, warn) => el("button", {type: "button", class: "flag" + (warn ? " warn" : "")}, label);
@@ -308,7 +308,13 @@ function renderSettings() {
  const tp = st.templates || {}, target = S.proposal && S.proposal.target;
  const tpl = (key, label, preview) => { const f = el("label", {class: "field"}), i = el("input", {type: "text", value: tp[key] ?? tp["default_" + key], placeholder: key === "notes" ? t("settings.nonotes") : null, spellcheck: "false", "aria-label": label});
   i.onchange = async () => { await putSettings({templates: {[key]: key === "notes" ? i.value : i.value || tp["default_" + key]}}); S.proposal = null; if (S.screen === "setup") await loadProposal(); renderSettings(); }; f.append(i, el("span", {class: "prev"}, preview || "")); return row(label, f); };
- const files = sec(t("settings.files"), tpl("name", t("settings.name"), target && target.file), tpl("final", t("settings.finalname")), tpl("notes", t("settings.desc"), target && target.notes));
+ const files = sec(t("settings.files"),
+  tpl("name", t("settings.name"), target && target.file),
+  tpl("final", t("settings.finalname")),
+  row(t("settings.tokens"), el("span", {class: "path"}, t("settings.tokenhint"))),
+  tpl("notes", t("settings.desc"), target && target.notes),
+  row(t("settings.cleanup_working"), null, seg(null, [true, false], [t("settings.on"), t("settings.off")], st.cleanup_working !== false, v => putSettings({cleanup_working: v}))),
+  row(t("settings.single_slot"), el("span", {class: "path"}, t("settings.single_slottip")), seg(null, [false, true], [t("settings.off"), t("settings.on")], !!st.single_working_slot, v => putSettings({single_working_slot: v}))));
  const data = sec(t("settings.data"));
  for (const f of st.folders) { const o = tb(t("settings.open")); o.disabled = !f.path; o.onclick = async () => { try { await api("/api/open-folder", {which: f.which}); } catch (e) { showError(e.message); } }; data.append(row(t(FOLDER[f.which] || f.which), el("span", {class: "path", title: f.path || ""}, f.path || "–"), o)); }
  const imp = tb(t("settings.import")); imp.onclick = async () => { imp.disabled = true; try { const r = await api("/api/import", {}); dataStatus = t("settings.imported", {n: r.imported}); } catch (e) { showError(e.message); } renderSettings(); };
@@ -316,6 +322,8 @@ function renderSettings() {
  rec.onclick = async () => { try { await api("/api/recompute", {}); } catch (e) { showError(e.message); return; } await loadSettings(); pollRecompute(); };
  const acts = el("div", {class: "acts"}); acts.append(imp, rec);
  data.append(row(t("settings.recordings"), el("span", {class: "path"}, st.recomputing ? t("settings.recomputing") : dataStatus || t("settings.uptodate")), acts));
+ const wc = st.working_count || 0, cln = tb(t("settings.cleanup_btn")); cln.disabled = !wc; cln.onclick = openWorkingCleanup;
+ data.append(row(t("settings.working"), el("span", {class: "path"}, wc === 0 ? t("settings.working_none") : wc === 1 ? t("settings.working_one") : t("settings.working_n", {n: wc})), cln));
  const prof = sec(t("settings.profile")), fps = st.fingerprints || [];
  if (!fps.length) prof.append(el("div", {class: "empty"}, t("driver.none")));
  for (const f of fps) {
@@ -332,6 +340,59 @@ function renderSettings() {
 }
 
 async function pollRecompute() { await loadSettings(); if (S.settings && S.settings.recomputing) setTimeout(pollRecompute, 1000); }
+
+async function openWorkingCleanup() {
+ const scrim = el("div", {class: "scrim"}), dlg = el("div", {class: "dlg pack-dlg", role: "dialog", "aria-modal": "true"});
+ const close = el("button", {type: "button", class: "sq", "aria-label": t("about.close"), title: t("about.close")});
+ close.innerHTML = '<svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>';
+ const h = el("h3", {}, t("settings.cleanup_title")); h.append(close);
+ const body = el("div", {}, el("div", {class: "empty"}, t("pack.loading")));
+ dlg.append(h, body); scrim.append(dlg); document.body.append(scrim);
+ const esc = e => { const top = [...document.querySelectorAll(".scrim:not([hidden])")].at(-1); if (e.key === "Escape" && top === scrim) { e.stopPropagation(); shut(); } };
+ const shut = () => { scrim.remove(); document.removeEventListener("keydown", esc, true); };
+ close.onclick = shut; scrim.onclick = e => { if (e.target === scrim) shut(); };
+ document.addEventListener("keydown", esc, true); close.focus();
+ let data;
+ try { data = await api("/api/working-setups"); }
+ catch (e) { body.replaceChildren(el("div", {class: "status error"}, e.message)); return; }
+ if (!scrim.isConnected) return;
+ const list = data.working || [];
+ if (!list.length) { body.replaceChildren(el("div", {class: "empty"}, t("settings.cleanup_empty"))); await loadSettings(); return; }
+ const boxes = [], wrap = el("div");
+ for (const w of list) {
+  const r = el("label", {class: "pack-work"});
+  const cb = el("input", {type: "checkbox"}); cb.checked = !w.modified;
+  boxes.push({id: w.id, modified: !!w.modified, cb});
+  const info = el("span", {class: "pw-name", title: w.file || ""}, w.file || "");
+  const meta = [w.folder, when(w.written_at).d].filter(Boolean).join(" · ");
+  if (meta) info.append(el("span", {class: "pw-sub"}, meta));
+  r.append(cb, info, w.modified ? el("span", {class: "pack-badge", "data-tip": t("pack.modifiedtip")}, t("pack.modified")) : el("span"));
+  wrap.append(r);
+ }
+ const errBox = el("div", {class: "status error"}), foot = el("div", {class: "pack-foot"});
+ const cancel = tb(t("settings.cancel")); cancel.onclick = shut;
+ const del = tb("", true);
+ const sync = () => {
+  const n = boxes.filter(x => x.cb.checked).length;
+  del.disabled = !n;
+  del.textContent = t(n === 1 ? "settings.cleanup_delete1" : "settings.cleanup_delete", {n});
+ };
+ for (const x of boxes) x.cb.onchange = sync;
+ sync();
+ del.onclick = async () => {
+  const prune = boxes.filter(x => x.cb.checked).map(x => x.id);
+  const force = boxes.filter(x => x.cb.checked && x.modified).map(x => x.id);
+  if (!prune.length) return;
+  del.disabled = true; errBox.textContent = "";
+  try {
+   await api("/api/working-cleanup", {prune, force});
+   shut();
+   await loadSettings();
+  } catch (e) { errBox.textContent = e.message; sync(); }
+ };
+ foot.append(cancel, del);
+ body.replaceChildren(wrap, errBox, foot);
+}
 
 // ---------- about ----------
 async function openAbout() {

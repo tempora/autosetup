@@ -12,7 +12,7 @@ use crate::lmu::scales::{label_number, model_of, CarScales, Label};
 use crate::lmu::svm::{match_score, SvmFile};
 use crate::lmu::templates::{feel_text, file_safe, lap_text, render, FINAL_NAME, WORK_NAME};
 use crate::lmu::tracks::guess_folder;
-use crate::lmu::writer::{compose, write_proposal, WriteError};
+use crate::lmu::writer::{compose, slot_name, write_proposal, WriteError};
 use crate::setup::CarSetup;
 
 // A minimal LMU-style file: header, CRLF, a Latin-1 byte (0xE9) in a comment.
@@ -109,6 +109,8 @@ fn templates_name_working_and_final_setups() {
     let none = HashMap::from_iter(base.clone().into_iter().chain([("variant", String::new())]));
     assert_eq!(render(FINAL_NAME, &none), "Spa BMW M4 2026-11-25");
     assert_eq!(render("{track} {car} {variant} b{build}", &quali), "Spa BMW M4 Quali b20711431");
+    assert_eq!(slot_name(WORK_NAME, &base, 1), "_work Spa BMW M4");
+    assert_eq!(slot_name(WORK_NAME, &base, 2), "_work Spa BMW M4 2");
 }
 
 #[test]

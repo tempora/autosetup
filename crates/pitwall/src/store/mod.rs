@@ -148,10 +148,12 @@ create table if not exists proposals (
     setup           varchar not null,   -- the written CarSetup JSON
     written_at      bigint not null,
     role            varchar default 'working',  -- SetupRole
+    variant         varchar,            -- Trim label for final exports
     bytes_hash      varchar,            -- fnv1a64_hex of the bytes written
     pruned_at       bigint              -- when the file was deleted or found gone
 );
 alter table proposals add column if not exists role varchar default 'working';
+alter table proposals add column if not exists variant varchar;
 alter table proposals add column if not exists bytes_hash varchar;
 alter table proposals add column if not exists pruned_at bigint;
 create table if not exists track_maps (
@@ -724,10 +726,17 @@ impl Store {
 
     // -- written setups ------------------------------------------------------
 
-    pub fn record_written(&self, stint: &StoredStint, written: &Written, setup: &CarSetup, role: SetupRole) -> Result<i64, StoreError> {
+    pub fn record_written(
+        &self,
+        stint: &StoredStint,
+        written: &Written,
+        setup: &CarSetup,
+        role: SetupRole,
+        variant: Option<&str>,
+    ) -> Result<i64, StoreError> {
         Ok(self.conn.query_row(
-            "insert into proposals (file_name, signature, layout, path, changes, setup, written_at, role, bytes_hash)
-             values (?, ?, ?, ?, ?, ?, ?, ?, ?) returning id",
+            "insert into proposals (file_name, signature, layout, path, changes, setup, written_at, role, variant, bytes_hash)
+             values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) returning id",
             params![
                 stint.file_name,
                 stint.signature,
@@ -737,10 +746,17 @@ impl Store {
                 serde_json::to_string(setup)?,
                 now(),
                 role.key(),
+                variant,
                 written.bytes_hash,
             ],
             |r| r.get(0),
         )?)
+    }
+
+    // Marks `old_id` superseded after an in-place single-slot overwrite and records the new bytes_hash.
+    pub fn replace_working(&self, old_id: i64, stint: &StoredStint, written: &Written, setup: &CarSetup) -> Result<i64, StoreError> {
+        self.mark_pruned(old_id)?;
+        self.record_written(stint, written, setup, SetupRole::Working, None)
     }
 
     // Setups written from a stint, oldest first.

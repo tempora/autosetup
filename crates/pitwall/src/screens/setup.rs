@@ -297,6 +297,8 @@ pub struct TrimView {
     pub trim: Trim,
     pub label: &'static str,
     pub changes: Vec<ChangeRow>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<Why>,
     #[serde(skip)]
     pub setup: CarSetup,
 }
@@ -347,7 +349,16 @@ pub fn pack(store: &Store, saved: &[SvmFile], stint_id: i64) -> Result<Option<Pa
                     })
                     .collect(),
             };
-            TrimView { trim, label: trim.label(), changes, setup }
+            let why = match (trim, &safe) {
+                (Trim::Safe, Some(p)) => {
+                    let mut safe_only = p.clone();
+                    safe_only.rules.clear();
+                    safe_only.dampers = crate::opt::dampers::DamperPlan::default();
+                    Some(explain_with(&safe_only, &|k, i| Some(labels.text(k, i).0)))
+                }
+                _ => None,
+            };
+            TrimView { trim, label: trim.label(), changes, why, setup }
         })
         .collect();
     let working = store.prune_candidates(Some((&base.signature, &base.meta.layout)))?;

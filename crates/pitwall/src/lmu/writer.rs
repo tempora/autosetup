@@ -14,7 +14,7 @@
    written from one edited in the garage.  */
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
@@ -80,6 +80,14 @@ pub fn revision_name(name: &str, fields: &HashMap<&str, String>, n: u32) -> Stri
     file_safe(&if n > 1 && !name.contains("{n}") { format!("{base} {n}") } else { base })
 }
 
+// Single-working-slot revision name: omits `{n}` on the first try so the slot is unnumbered, falling back to `n` on collision.
+pub fn slot_name(name: &str, fields: &HashMap<&str, String>, n: u32) -> String {
+    let mut f = fields.clone();
+    f.insert("n", if n == 1 { String::new() } else { n.to_string() });
+    let base = render(name, &f);
+    file_safe(&if n > 1 && !name.contains("{n}") { format!("{base} {n}") } else { base })
+}
+
 /* Writes `proposed` next to the best-matching saved setup under the first
    free revision of `name` (revision_name).  */
 pub fn write_proposal(
@@ -91,10 +99,39 @@ pub fn write_proposal(
     fields: &HashMap<&str, String>,
     notes: &str,
 ) -> Result<Written, WriteError> {
+    write_proposal_named(saved, driven, proposed, scales, |n| revision_name(name, fields, n), notes)
+}
+
+/* Writes `proposed` next to the best-matching saved setup using `make_name(n)`
+   to pick the first free file name.  */
+pub fn write_proposal_named(
+    saved: &[SvmFile],
+    driven: &CarSetup,
+    proposed: &CarSetup,
+    scales: &CarScales,
+    make_name: impl Fn(u32) -> String,
+    notes: &str,
+) -> Result<Written, WriteError> {
     let (_, template) = best_match(driven, saved, MIN_TEMPLATE_SCORE).ok_or(WriteError::NoTemplate)?;
     let folder = template.path.as_ref().and_then(|p| p.parent()).ok_or(WriteError::NoFolder)?.to_path_buf();
     let (svm, changes, missing) = compose(template, driven, proposed, scales, notes);
-    let path = next_free_name(&folder, |n| revision_name(name, fields, n));
+    let path = next_free_name(&folder, make_name);
     let path = svm.write_new(&path)?;
+    Ok(Written { path, template: template.path.clone(), changes, missing, bytes_hash: fnv1a64_hex(&svm.bytes()) })
+}
+
+/* Overwrites `target` in place with `proposed`; caller must verify `target`
+   still matches pitwall's recorded bytes_hash.  */
+pub fn write_proposal_replace(
+    saved: &[SvmFile],
+    driven: &CarSetup,
+    proposed: &CarSetup,
+    scales: &CarScales,
+    target: &Path,
+    notes: &str,
+) -> Result<Written, WriteError> {
+    let (_, template) = best_match(driven, saved, MIN_TEMPLATE_SCORE).ok_or(WriteError::NoTemplate)?;
+    let (svm, changes, missing) = compose(template, driven, proposed, scales, notes);
+    let path = svm.write_replace(target)?;
     Ok(Written { path, template: template.path.clone(), changes, missing, bytes_hash: fnv1a64_hex(&svm.bytes()) })
 }

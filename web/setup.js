@@ -2,7 +2,7 @@
    (feel sliders, flags, the changes with locks, Write setup). Nothing folds. Balance is steering degrees against
    the car's target: positive = understeer (blue), negative = oversteer (red); the dot is now, the ring after the
    changes. Damper speeds are mm/s, bump positive. The proposal comes from S.from, the last stint with laps by default. */
-import {$, el, sv, clamp, fx, signed, api, t, S, C, heading, menu, seg, showError, stintById, stintNo, fromStint, bestLap, fmtLap} from "./state.js";
+import {$, el, sv, clamp, fx, signed, api, t, S, C, heading, menu, seg, showError, stintById, stintNo, fromStint, bestLap, fmtLap, when} from "./state.js";
 import {CARS, family, drawSide, drawTop} from "./cars.js";
 
 let proposalTimer = null, proposalRunning = false, proposalAgain = false;
@@ -23,7 +23,7 @@ export async function loadProposal() {
  if (S.screen === "setup") renderSetup();
 }
 
-function setBusy(on) { S.proposalBusy = on; const l = document.querySelector("#nextbody .list"); if (l) l.classList.toggle("busy", on); const w = $("write"); if (w && on) w.disabled = true; setStatus(on ? t("setup.working") : S.status); }
+function setBusy(on) { S.proposalBusy = on; const l = document.querySelector("#nextbody .list"); if (l) l.classList.toggle("busy", on); const w = $("write"); if (w && on) w.disabled = true; const f = $("finalize"); if (f && on) f.disabled = true; setStatus(on ? t("setup.working") : S.status); }
 function setStatus(text, error) { const s = $("status"); if (!s) return; s.textContent = text || ""; s.classList.toggle("error", !!error); }
 
 // ---------- balance: one scale per phase, oversteer left, understeer right ----------
@@ -165,11 +165,14 @@ function renderNext(st, pr, plan) {
  parts.push(wrap, el("div", {class: "status", id: "status"}));
  const foot = el("div", {class: "foot"}), lap = plan && plan.lap, tt = el("span", {class: "t"});
  if (lap && lap.delta != null) { tt.textContent = `${signed(lap.delta, 2)} s`; tt.append(el("small", {}, t("next.predicted", {sd: fx(lap.sd, 2)}))); }
+ const fin = el("button", {type: "button", class: "flag finalize", id: "finalize", "data-tip": t("pack.tip")}, t("pack.button"));
+ fin.disabled = S.proposalBusy;
+ fin.onclick = () => finalizeDialog(st);
  const ready = !!(pr && pr.changes.length && pr.target && !pr.error), done = ready && S.written.has(pr.signature);
  const w = el("button", {type: "button", class: "write" + (done ? " done" : ""), id: "write"}); w.innerHTML = FLOPPY; w.append(el("span", {}, t(done ? "next.written" : "next.write")));
  w.disabled = !ready || done || S.proposalBusy;
  w.onclick = async () => { w.disabled = true; try { await api("/api/write", {stint: st.id, signature: pr.signature}); S.written.add(pr.signature); S.status = t("next.writtenmsg"); } catch (e) { S.status = ""; setStatus(e.message, true); await loadProposal(); return; } renderSetup(); };
- foot.append(tt, w); parts.push(foot);
+ foot.append(tt, fin, w); parts.push(foot);
  box.replaceChildren(...parts);
  if (pr && pr.error) setStatus(pr.error, true); else setStatus(S.proposalBusy ? t("setup.working") : S.status);
 }
@@ -186,10 +189,112 @@ function whyDialog(w) {
   dlg.append(el("h4", {}, t(k)), ul);
  }
  scrim.append(dlg); document.body.append(scrim);
- const esc = e => { if (e.key === "Escape") { e.stopPropagation(); shut(); } };
+ const esc = e => { const top = [...document.querySelectorAll(".scrim:not([hidden])")].at(-1); if (e.key === "Escape" && top === scrim) { e.stopPropagation(); shut(); } };
  const shut = () => { scrim.remove(); document.removeEventListener("keydown", esc, true); };
  close.onclick = shut; scrim.onclick = e => { if (e.target === scrim) shut(); };
  document.addEventListener("keydown", esc, true); close.focus();
+}
+
+// Finalize setups dialog: preview Quali / Race / Safe trims and clean up untouched working files.
+async function finalizeDialog(st) {
+ const scrim = el("div", {class: "scrim"}), dlg = el("div", {class: "dlg pack-dlg", role: "dialog", "aria-modal": "true"});
+ const close = el("button", {type: "button", class: "sq", "aria-label": t("about.close"), title: t("about.close")});
+ close.innerHTML = '<svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>';
+ const h = el("h3", {}, t("pack.title")); h.append(close);
+ const best = bestLap(st), sub = el("p", {class: "pack-sub"}, best ? t("pack.fromlap", {stint: stintNo(st), lap: fmtLap(best.time)}) : t("pack.from", {stint: stintNo(st)}));
+ const body = el("div", {}, el("div", {class: "empty"}, t("pack.loading")));
+ dlg.append(h, sub, body); scrim.append(dlg); document.body.append(scrim);
+ const esc = e => { const top = [...document.querySelectorAll(".scrim:not([hidden])")].at(-1); if (e.key === "Escape" && top === scrim) { e.stopPropagation(); shut(); } };
+ const shut = () => { scrim.remove(); document.removeEventListener("keydown", esc, true); };
+ close.onclick = shut; scrim.onclick = e => { if (e.target === scrim) shut(); };
+ document.addEventListener("keydown", esc, true); close.focus();
+ let pk;
+ try { pk = await api("/api/pack?stint=" + st.id); }
+ catch (e) { body.replaceChildren(el("div", {class: "status error"}, e.message)); return; }
+ if (!scrim.isConnected) return;
+ const trimBoxes = [], workBoxes = [];
+ const tlist = el("div", {class: "pack-list"});
+ for (const tr of pk.trims || []) {
+  const ok = !tr.error;
+  const item = el("label", {class: "pack-item" + (ok ? "" : " off")});
+  const cb = el("input", {type: "checkbox"});
+  cb.checked = ok && (tr.trim === "quali" || tr.trim === "race");
+  cb.disabled = !ok;
+  trimBoxes.push({trim: tr.trim, cb});
+  const head = el("div", {class: "pack-head"});
+  head.append(el("b", {}, tr.label), ok ? el("span", {class: "pack-file", title: tr.file || ""}, tr.file || "") : el("span", {class: "pack-err"}, tr.error));
+  const diffs = el("div", {class: "pack-diffs"});
+  if (tr.changes && tr.changes.length) {
+   for (const c of tr.changes) diffs.append(el("span", {}, `${c.name}: ${c.before_text} → ${c.approx ? "≈ " : ""}${c.after_text}`));
+  } else {
+   diffs.append(el("span", {}, t("pack.nochanges")));
+  }
+  item.append(cb, head, diffs);
+  if (tr.why) {
+   const eff = (tr.why.effect || []).find(l => l.startsWith("Overall:")) || (tr.why.effect || [])[0] || "";
+   const wr = el("div", {class: "pack-why"});
+   if (eff) wr.append(el("span", {}, eff));
+   const wb = el("button", {type: "button", class: "linkbtn"}, t("why.button"));
+   wb.onclick = e => { e.preventDefault(); e.stopPropagation(); whyDialog(tr.why); };
+   wr.append(wb);
+   item.append(wr);
+  }
+  tlist.append(item);
+ }
+ const parts = [el("h4", {}, t("pack.trims")), tlist];
+ const working = pk.working || [];
+ if (working.length) {
+  parts.push(el("h4", {}, t("pack.cleanup", {n: working.length})));
+  const wlist = el("div");
+  for (const w of working) {
+   const row = el("label", {class: "pack-work"});
+   const cb = el("input", {type: "checkbox"});
+   cb.checked = pk.cleanup_working !== false && !w.modified;
+   workBoxes.push({id: w.id, modified: !!w.modified, cb});
+   const info = el("span", {class: "pw-name", title: w.file || ""}, w.file || "");
+   const dt = when(w.written_at);
+   if (dt.d) info.append(el("span", {class: "pw-sub"}, `${dt.d} ${dt.t}`.trim()));
+   row.append(cb, info, w.modified ? el("span", {class: "pack-badge", "data-tip": t("pack.modifiedtip")}, t("pack.modified")) : el("span"));
+   wlist.append(row);
+  }
+  parts.push(wlist);
+ }
+ const errBox = el("div", {class: "status error"});
+ const foot = el("div", {class: "pack-foot"});
+ const cancel = el("button", {type: "button", class: "flag"}, t("settings.cancel")); cancel.onclick = shut;
+ const go = el("button", {type: "button", class: "btn p"});
+ const syncBtn = () => {
+  const nt = trimBoxes.filter(x => x.cb.checked).length, nw = workBoxes.filter(x => x.cb.checked).length;
+  go.disabled = !nt && !nw;
+  go.textContent = nt ? t(nt === 1 ? "pack.write1" : "pack.write", {n: nt}) : t("pack.cleanonly", {n: nw});
+ };
+ for (const x of [...trimBoxes, ...workBoxes]) x.cb.onchange = syncBtn;
+ syncBtn();
+ go.onclick = async () => {
+  const trims = trimBoxes.filter(x => x.cb.checked).map(x => x.trim);
+  const prune = workBoxes.filter(x => x.cb.checked).map(x => x.id);
+  const force = workBoxes.filter(x => x.cb.checked && x.modified).map(x => x.id);
+  if (!trims.length && !prune.length) return;
+  go.disabled = true; go.textContent = t("pack.writing"); errBox.textContent = "";
+  try {
+   const r = await api("/api/pack-write", {stint: st.id, trims, prune, force});
+   const wn = (r.written || []).length, pn = (r.pruned || []).length, sn = (r.skipped || []).length;
+   const notes = [];
+   if (wn) notes.push(t(wn === 1 ? "pack.done1" : "pack.done", {n: wn}));
+   if (pn) notes.push(t(pn === 1 ? "pack.clean1" : "pack.cleaned", {p: pn}));
+   if (sn) notes.push(t("pack.skipped", {s: sn}));
+   const msg = notes.join(" ");
+   S.status = msg;
+   shut();
+   setStatus(msg);
+  } catch (e) {
+   errBox.textContent = e.message;
+   syncBtn();
+  }
+ };
+ foot.append(cancel, go);
+ parts.push(errBox, foot);
+ body.replaceChildren(...parts);
 }
 
 async function setLock(keys, locked) { const st = fromStint(); if (!st) return; try { await api("/api/locks", {stint: st.id, keys, locked}); await loadProposal(); } catch (e) { setStatus(e.message, true); } }
