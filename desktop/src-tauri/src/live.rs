@@ -3,18 +3,22 @@
 //! `/rest/watch/standings` lists every car in the session; the player's entry
 //! names the car (`vehicleName` "DKR Engineering #3:ELMS26", the part before
 //! ':' being the car name recordings use) and `/rest/watch/sessionInfo` the
-//! track. The endpoints aren't documented, so every field is read
-//! defensively. Only GET requests are made; nothing in the game changes.
+//! track; `/rest/race/car` lists every installed livery with its vehicle.
+//! The endpoints aren't documented, so every field is read defensively. Only GET requests are made; nothing in the game changes.
 
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::time::Duration;
 
+use pitwall::lmu::vehicles::{parse_car_list, Vehicle, CAR_LIST};
 use serde::Serialize;
 use serde_json::Value;
 
 const ADDR: ([u8; 4], u16) = ([127, 0, 0, 1], 6397);
 const TIMEOUT: Duration = Duration::from_millis(800);
+// The car list is ~0.5 MB.
+const LIST_TIMEOUT: Duration = Duration::from_secs(5);
 const CRLF: &[u8] = b"\r\n";
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -38,10 +42,14 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
     hay.windows(needle.len()).position(|w| w == needle)
 }
 
-// GET a JSON document from the local API; None on any failure or non-200 reply.
 fn get(path: &str) -> Option<Value> {
+    get_within(path, TIMEOUT)
+}
+
+// GET a JSON document from the local API; None on any failure or non-200 reply.
+fn get_within(path: &str, timeout: Duration) -> Option<Value> {
     let mut s = TcpStream::connect_timeout(&SocketAddr::from(ADDR), TIMEOUT).ok()?;
-    s.set_read_timeout(Some(TIMEOUT)).ok()?;
+    s.set_read_timeout(Some(timeout)).ok()?;
     let request = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: application/json\r\nConnection: close\r\n\r\n");
     s.write_all(request.as_bytes()).ok()?;
     let mut raw = Vec::new();
@@ -89,6 +97,11 @@ pub fn parse_player(standings: &Value, session: Option<&Value>) -> Option<Car> {
         laps_completed: num(p, "lapsCompleted"),
         best_lap: num(p, "bestLapTime").filter(|&t| t > 0.0),
     })
+}
+
+// Livery → vehicle of every installed livery; None while the API doesn't answer.
+pub fn car_list() -> Option<HashMap<String, Vehicle>> {
+    get_within(CAR_LIST, LIST_TIMEOUT).map(|v| parse_car_list(&v)).filter(|m| !m.is_empty())
 }
 
 pub fn poll(game_running: bool) -> Live {

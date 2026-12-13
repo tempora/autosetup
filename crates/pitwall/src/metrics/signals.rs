@@ -41,8 +41,9 @@ pub struct SteeringGeometry {
 impl SteeringGeometry {
     /* VM_STEER_LOCK labels give lock-to-lock wheel degrees and one-way road-wheel
        lock in brackets: '560 (16.5) deg', '516 deg(19.7 )', '527 (20) deg'.
-       ratio = (lock_total / 2) / road_wheel_lock.  */
-    pub fn from_setup(setup: &CarSetup, class: CarClass) -> Self {
+       ratio = (lock_total / 2) / road_wheel_lock.  Wheelbase: the
+       vehicle's published one, else the class's.  */
+    pub fn from_setup(setup: &CarSetup, class: CarClass, vehicle: Option<&str>) -> Self {
         let text = setup.params.get("VM_STEER_LOCK").map(|p| p.text.as_str()).unwrap_or("");
         let lock_total = leading_number(text).filter(|&v| v > 0.0).unwrap_or(540.0);
         let ratio = bracketed_number(text)
@@ -51,7 +52,7 @@ impl SteeringGeometry {
         Self {
             half_lock: Degrees::new(lock_total / 2.0),
             ratio,
-            wheelbase: class.wheelbase(),
+            wheelbase: vehicle.and_then(crate::knowledge::vehicle_wheelbase).map_or_else(|| class.wheelbase(), Meters::new),
         }
     }
 

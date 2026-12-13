@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use ::duckdb::Connection;
 
+use crate::lmu::vehicles::Vehicle;
 use crate::metrics::analyse_stint;
 use crate::metrics::tests::write_recording;
 use crate::store::watch::{sync, Entry, Watcher, SETTLE_S};
@@ -62,7 +63,7 @@ fn a_stored_stint_reads_back_exactly_after_reopening_and_lmus_folder_is_untouche
     assert_eq!(tmp.store().import(&path).unwrap().id, first, "re-importing changed the stint's id");
     let back = tmp.store().stint(NAME).unwrap().expect("stored");
     assert_eq!(back.id, first);
-    let fresh = analyse_stint(&DuckDbRecording::open(&path).unwrap()).unwrap();
+    let fresh = analyse_stint(&DuckDbRecording::open(&path).unwrap(), None).unwrap();
     assert_eq!(back.usable(), Some(&fresh), "metrics change through the store");
     assert_eq!((back.meta.track.as_str(), back.meta.car_name.as_str()), ("Slalom", "Fixture GT3 #1"));
     assert_eq!(snapshot(&tmp.telemetry()), before, "the telemetry folder changed");
@@ -103,6 +104,41 @@ fn stints_analysed_by_another_metrics_version_are_reanalysed_from_their_recordin
     assert_eq!(store.refresh_stale(&tmp.telemetry()).unwrap(), [NAME]);
     assert!(store.stale().unwrap().is_empty());
     assert_eq!(store.stint(NAME).unwrap().unwrap().usable(), fresh.usable());
+}
+
+/* The fixture's livery becomes a Porsche 911 GT3 R (2.507 m, shorter than
+   the 2.65 m GT3 figure): its stint turns stale, and re-analysed it subtracts
+   less path curvature, so every cell reads more understeer.  */
+#[test]
+fn a_livery_learned_from_the_game_reanalyses_its_stints_with_the_vehicle_wheelbase() {
+    let tmp = TempDir::new("livery");
+    let path = tmp.telemetry().join(NAME);
+    write_recording(&path, 1.25);
+    let store = tmp.store();
+    let class = store.import(&path).unwrap();
+    assert_eq!(class.vehicle, None);
+    assert!(store.stale().unwrap().is_empty());
+
+    let v = |folder: &str, name: &str, class: &str| Vehicle { folder: folder.into(), name: name.into(), class: class.into() };
+    let list = HashMap::from([
+        ("Fixture GT3 #1:LM".to_string(), v("911GT3R_2024", "Porsche 911 GT3 R LMGT3", "GT3")),
+        ("Other #2:LM".to_string(), v("Oreca_07_LM_2023", "Oreca 07", "LMP2")),
+    ]);
+    assert_eq!(store.note_liveries(&list).unwrap(), 2);
+    assert_eq!(store.note_liveries(&list).unwrap(), 0, "an unchanged list changed liveries");
+    assert_eq!(store.stale().unwrap(), [NAME]);
+    assert_eq!(store.refresh_stale(&tmp.telemetry()).unwrap(), [NAME]);
+    assert!(store.stale().unwrap().is_empty());
+
+    let own = store.stint(NAME).unwrap().unwrap();
+    assert_eq!(own.vehicle.as_deref(), Some("911GT3R_2024"));
+    let (c, o) = (class.usable().unwrap(), own.usable().unwrap());
+    assert_eq!((c.geometry.wheelbase.raw(), o.geometry.wheelbase.raw()), (2.65, 2.507));
+    assert!(!o.cells.is_empty() && o.cells.len() == c.cells.len());
+    for (a, b) in c.cells.iter().zip(&o.cells) {
+        assert_eq!(a.cell, b.cell);
+        assert!(b.ua.raw() > a.ua.raw(), "{:?}: {} → {}", a.cell, a.ua.raw(), b.ua.raw());
+    }
 }
 
 fn entry(name: &str, size: u64, wal: bool) -> Entry {
@@ -223,7 +259,7 @@ mod local {
         for f in &files {
             let name = f.file_name().unwrap().to_string_lossy();
             let stored = store.stint(&name).unwrap().unwrap();
-            let fresh = analyse_stint(&DuckDbRecording::open(f).unwrap()).ok();
+            let fresh = analyse_stint(&DuckDbRecording::open(f).unwrap(), None).ok();
             assert_eq!(stored.usable(), fresh.as_ref(), "{name}: stored metrics differ");
         }
         let stints = store.stints_of(&sig, &layout).unwrap();

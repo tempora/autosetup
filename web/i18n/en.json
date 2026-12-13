@@ -165,6 +165,8 @@
   "history.h_best": "best",
   "history.h_tobest": "to your best",
   "history.isbest": "best",
+  "history.whichcar": "LMU no longer lists this car. Which car is it?",
+  "history.pickcar": "choose a car",
   "driver.front": "front",
   "driver.rear": "rear",
   "driver.fast": "rear in fast corners",

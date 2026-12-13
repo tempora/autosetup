@@ -86,7 +86,15 @@ pub fn call(app: &Arc<App>, path: &str, body: Option<Value>) -> Reply {
         ("/api/state", None) => Ok(json!({"ui": crate::webdir::stamp(), "watcher": *app.status(), "live": open_session(app)?, "recomputing": app.status().recomputing,
                                           "update": *app.updates.state()})),
         ("/api/live", None) => to_json(open_session(app)?),
-        ("/api/sessions", None) => Ok(json!({"sessions": sessions(&app.store().usable_stints().map_err(err)?)})),
+        ("/api/sessions", None) => {
+            let store = app.store();
+            let liveries = store.liveries().map_err(err)?;
+            let mut all = sessions(&store.usable_stints().map_err(err)?);
+            for s in &mut all {
+                s.model = liveries.get(&s.livery).map(|v| v.name.clone());
+            }
+            Ok(json!({"sessions": all, "vehicles": store.vehicles().map_err(err)?}))
+        }
         ("/api/stints", None) => to_json(session_stints(&app.store(), q.need("session")?).map_err(err)?.ok_or("no such session")?),
         ("/api/welcome", None) => {
             let f = facts(&app.store().usable_stints().map_err(err)?);
@@ -142,6 +150,7 @@ pub fn call(app: &Arc<App>, path: &str, body: Option<Value>) -> Reply {
         }
         ("/api/forget", Some(b)) => Ok(json!({"forgotten": app.store().forget_fingerprint(&field::<String>(&b, "car_key")?).map_err(err)?})),
         ("/api/rating", Some(b)) => rating(app, &b),
+        ("/api/livery", Some(b)) => livery(app, &field::<String>(&b, "livery")?, &field::<String>(&b, "vehicle")?),
         ("/api/import", Some(_)) => Ok(json!({"imported": app.import_now()?})),
         ("/api/settings", Some(b)) => {
             {
@@ -348,6 +357,17 @@ fn settings(app: &App) -> Reply {
         "recomputed": st.recomputed,
         "templates": {"name": templates.get("name"), "notes": templates.get("notes"), "default_name": NAME, "default_notes": NOTES},
     }))
+}
+
+// The driver's pick of vehicle for a livery LMU's car list lacks; its stints are re-analysed.
+fn livery(app: &App, livery: &str, folder: &str) -> Reply {
+    let store = app.store();
+    let vehicle = store.vehicles().map_err(err)?.into_iter().find(|v| v.folder == folder).ok_or_else(|| format!("unknown vehicle {folder}"))?;
+    let changed = store.note_liveries(&HashMap::from([(livery.to_string(), vehicle)])).map_err(err)?;
+    if changed > 0 {
+        app.relabelled.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    Ok(json!({"changed": changed}))
 }
 
 fn about(app: &App) -> Reply {

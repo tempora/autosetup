@@ -1,4 +1,5 @@
-/* Per-class constants and rule targets from classes.toml.
+/* Per-class constants and rule targets from classes.toml, per-vehicle
+   constants (wheelbase) from cars.toml.
    Resolution: [default], then every section whose name is a
    case-insensitive prefix of the class key, shorter first, each replacing
    whole top-level values.  Every ClassKnowledge field is required after
@@ -87,6 +88,20 @@ pub fn resolve(text: &str, class_key: &str) -> Result<ClassKnowledge, KnowledgeE
     sections.sort_by_key(|(name, _)| name.len());
     merged.extend(sections.into_iter().flat_map(|(_, t)| t));
     Ok(toml::Value::Table(merged).try_into()?)
+}
+
+const CARS: &str = include_str!("../cars.toml");
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CarTable {
+    wheelbase_m: BTreeMap<String, f64>,
+}
+
+// Published wheelbase (m) of an LMU vehicle folder from cars.toml.
+pub fn vehicle_wheelbase(vehicle: &str) -> Option<f64> {
+    static TABLE: OnceLock<CarTable> = OnceLock::new();
+    TABLE.get_or_init(|| toml::from_str(CARS).unwrap_or_else(|e| panic!("shipped cars.toml: {e}"))).wheelbase_m.get(vehicle).copied()
 }
 
 pub fn shipped(class: CarClass) -> &'static ClassKnowledge {

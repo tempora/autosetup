@@ -231,7 +231,7 @@ fn laps_mark_partial_and_pit_segments_and_distance_never_blends_across_the_line(
 }
 
 fn analyse(fx: &Fixture) -> StintMetrics {
-    analyse_stint(&DuckDbRecording::open(&fx.path).unwrap()).unwrap()
+    analyse_stint(&DuckDbRecording::open(&fx.path).unwrap(), None).unwrap()
 }
 
 fn cell_ua(m: &StintMetrics, phase: CornerPhase) -> f64 {
@@ -312,7 +312,7 @@ fn kerb_samples_are_split_strictly_by_surface_type() {
 #[test]
 fn slow_vital_channel_is_rejected_and_high_rate_gps_matches_default() {
     let slow_susp = build_fixture_with_rates("slow_susp", 1.25, Rates { susp: 20.0, ..Rates::default() });
-    match analyse_stint(&DuckDbRecording::open(&slow_susp.path).unwrap()) {
+    match analyse_stint(&DuckDbRecording::open(&slow_susp.path).unwrap(), None) {
         Err(TelemetryError::ChannelTooSlow { channel, min_hz, actual_hz }) => {
             assert_eq!(channel, "Susp Pos");
             assert_eq!(min_hz, 50.0);
@@ -322,7 +322,7 @@ fn slow_vital_channel_is_rejected_and_high_rate_gps_matches_default() {
     }
 
     let slow_surf = build_fixture_with_rates("slow_surf", 1.25, Rates { surface: 1.0, ..Rates::default() });
-    match analyse_stint(&DuckDbRecording::open(&slow_surf.path).unwrap()) {
+    match analyse_stint(&DuckDbRecording::open(&slow_surf.path).unwrap(), None) {
         Err(TelemetryError::ChannelTooSlow { channel, .. }) => assert_eq!(channel, "SurfaceTypes"),
         other => panic!("expected ChannelTooSlow for SurfaceTypes, got {other:?}"),
     }
@@ -351,7 +351,7 @@ fn real_recordings_produce_plausible_stint_metrics() {
                 continue;
             }
         };
-        let m = match analyse_stint(&rec) {
+        let m = match analyse_stint(&rec, None) {
             Ok(m) => m,
             Err(TelemetryError::TooShort(secs)) => {
                 println!("{name}: skipped ({secs:.2} s)");

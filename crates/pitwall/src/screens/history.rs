@@ -24,6 +24,8 @@ pub struct Session {
     // "car name|layout".
     pub context: String,
     pub car_name: String,
+    // The first stint's whole CarName (store liveries key).
+    pub livery: String,
     pub car_class: String,
     pub track: String,
     pub layout: String,
@@ -33,7 +35,7 @@ pub struct Session {
     pub laps: usize,
     pub best: Option<f64>,
     pub stints: usize,
-    // Car model from a saved setup; not learned yet.
+    // Vehicle name of the livery, filled in from Store::liveries by the caller.
     pub model: Option<String>,
 }
 
@@ -77,6 +79,7 @@ pub fn sessions(stints: &[StoredStint]) -> Vec<Session> {
                         id: s.id,
                         context,
                         car_name: s.meta.car_name.clone(),
+                        livery: s.meta.livery.clone(),
                         car_class: s.meta.car_class.clone(),
                         track: s.meta.track.clone(),
                         layout: s.meta.layout.clone(),

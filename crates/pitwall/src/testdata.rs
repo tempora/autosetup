@@ -2,7 +2,8 @@
    PITWALL_TELEMETRY_DIR lists every finished `.duckdb` in a directory
    (recordings with a `.duckdb.wal` beside them are still being driven and are
    skipped); otherwise PITWALL_TEST_RECORDING or the Monza recording at the
-   repository root is used.  */
+   repository root is used.  PITWALL_CAR_LIST names a saved reply of LMU's
+   /rest/race/car for the vehicle of each livery.  */
 
 use std::path::{Path, PathBuf};
 
@@ -19,6 +20,16 @@ pub fn local_recordings() -> Vec<PathBuf> {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Autodromo Nazionale Monza_P_2026-11-13T16_58_22Z.duckdb")
     });
     vec![single]
+}
+
+// Livery → vehicle from PITWALL_CAR_LIST; empty without it (class wheelbases).
+pub fn local_liveries() -> std::collections::HashMap<String, crate::lmu::vehicles::Vehicle> {
+    std::env::var("PITWALL_CAR_LIST")
+        .ok()
+        .and_then(|p| std::fs::read(p).ok())
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .map(|v| crate::lmu::vehicles::parse_car_list(&v))
+        .unwrap_or_default()
 }
 
 fn wal_of(p: &Path) -> PathBuf {

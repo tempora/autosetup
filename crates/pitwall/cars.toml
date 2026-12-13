@@ -1,0 +1,37 @@
+# Per-vehicle constants, keyed by LMU vehicle folder (Installed/Vehicles/<folder>,
+# as lmu::vehicles maps a recording's CarName to it).  A vehicle not listed
+# uses its class's value from classes.toml.
+#
+# Wheelbases (m) from published specs.  The understeer angle subtracts
+# wheelbase × path curvature, so a car longer than the figure used reads
+# understeery and a shorter one pointy.  GT3: ELMS's 2024 LMGT3 comparison
+# (Aston Martin, Ferrari, Lamborghini, Porsche), BMW's M4 GT3 media guide,
+# Corvette Racing / TF Sport (Z06 GT3.R), McLaren's 720S GT3, Ford's Mustang
+# GT3, Lexus (RC F GT3, as the road RC F), iRacing's Mercedes-AMG GT3 manual.
+# Hypercars: the LMDh cars share 3.148 m (Porsche's 963 data sheet, Wayne
+# Taylor Racing's Cadillac specs; the same for the BMW, Lamborghini, Alpine and
+# the Oreca-based Genesis); Peugeot's 9X8 is 3.045 m.  Ferrari, Toyota, Aston
+# Martin and Isotta publish none (the LMH maximum is 3.15 m, the class
+# figure).  LMP2: the Oreca 07 is 3.005 m.
+
+[wheelbase_m]
+911GT3R_2024 = 2.507
+BMW_M4_LMGT3_2023 = 2.917
+Corvette_Z06GT3R_2023 = 2.722
+Ferrari_296GT3_2023 = 2.660
+Ford_Mustang_GT3_2024 = 2.777
+Lamborghini_Huracan_GT3_2024 = 2.648
+LexusRCF_GT3_2024 = 2.730
+McLaren_720sGT3Evo_2023 = 2.670
+Mercedes_AMGGT3Evo_2025 = 2.630
+Vantage_AMR_GT3Evo_2024 = 2.705
+Alpine_A424_2024 = 3.148
+BMW_M_Hybrid_V8_2023 = 3.148
+Cadillac_V-lmdh_2023 = 3.148
+Genesis_GMR001_2026 = 3.148
+Lamborghini_SC63_2024 = 3.148
+Porsche_963_2023 = 3.148
+Peugeot_9x8_2023 = 3.045
+Peugeot_9x8_2024 = 3.045
+Oreca_07_ELMS_2023 = 3.005
+Oreca_07_LM_2023 = 3.005

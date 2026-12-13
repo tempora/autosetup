@@ -287,7 +287,7 @@ fn traces_and_outlines_reach_the_line_on_real_recordings() {
     use crate::metrics::laps::segment_laps;
     use crate::metrics::signals::SteeringGeometry;
     use crate::screens::trackmap::{build_track_map, TRACE_STEP_M};
-    let geometry = SteeringGeometry::from_setup(&CarSetup::default(), CarClass::parse("GT3"));
+    let geometry = SteeringGeometry::from_setup(&CarSetup::default(), CarClass::parse("GT3"), None);
     let (mut bad, mut laps_seen) = (Vec::new(), 0);
     for path in crate::testdata::local_recordings() {
         let Ok(rec) = DuckDbRecording::open_copy(&path) else { continue };

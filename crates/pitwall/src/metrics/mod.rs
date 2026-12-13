@@ -34,7 +34,7 @@ const SLOW_PASS: f64 = 0.9;
 const MIN_STINT_S: f64 = 10.0;
 
 // Bump whenever analysis output changes: stored stints of another version are re-analysed.
-pub const METRICS_VERSION: i32 = 5;
+pub const METRICS_VERSION: i32 = 6;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StintMetrics {
@@ -57,10 +57,11 @@ impl StintMetrics {
     }
 }
 
-pub fn analyse_stint<S: TelemetrySource + ?Sized>(src: &S) -> Result<StintMetrics, TelemetryError> {
+// `vehicle`: the LMU vehicle folder (lmu::vehicles), which picks the wheelbase.
+pub fn analyse_stint<S: TelemetrySource + ?Sized>(src: &S, vehicle: Option<&str>) -> Result<StintMetrics, TelemetryError> {
     let meta: SessionMeta = src.metadata()?;
     let class = CarClass::parse(&meta.car_class);
-    let geometry = SteeringGeometry::from_setup(&meta.setup, class);
+    let geometry = SteeringGeometry::from_setup(&meta.setup, class, vehicle);
     let (t0, t1) = laps::clock_span(src)?;
     if (t1 - t0).raw() < MIN_STINT_S {
         return Err(TelemetryError::TooShort((t1 - t0).raw()));

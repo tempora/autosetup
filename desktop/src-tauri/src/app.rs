@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -57,6 +58,10 @@ pub struct App {
     saved: Mutex<SavedCache>,
     traces: Mutex<TraceCache>,
     running: Mutex<Option<(bool, Instant)>>,
+    // The game's livery list was stored during this run of the game.
+    liveries_read: AtomicBool,
+    // Liveries changed vehicle: their stints wait for recompute.
+    pub relabelled: AtomicBool,
 }
 
 pub fn unix_now() -> f64 {
@@ -80,6 +85,8 @@ impl App {
             saved: Mutex::new(None),
             traces: Mutex::new(Vec::new()),
             running: Mutex::new(None),
+            liveries_read: AtomicBool::new(false),
+            relabelled: AtomicBool::new(false),
         })
     }
 
@@ -123,6 +130,28 @@ impl App {
         }
     }
 
+    /* Stores the game's livery list once per run of the game; read again
+       after a restart, which may follow an update with new cars.  */
+    pub fn sync_liveries(&self, game_running: bool) {
+        if !game_running {
+            self.liveries_read.store(false, Ordering::Relaxed);
+            return;
+        }
+        if self.liveries_read.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some(list) = crate::live::car_list() else { return };
+        match self.store().note_liveries(&list) {
+            Ok(changed) => {
+                self.liveries_read.store(true, Ordering::Relaxed);
+                if changed > 0 {
+                    self.relabelled.store(true, Ordering::Relaxed);
+                }
+            }
+            Err(e) => self.status().last_error = Some(e.to_string()),
+        }
+    }
+
     /* Imports up to IMPORT_BATCH recordings `watcher` finds ready; returns
        how many.  Analysis runs without the store lock.  */
     pub fn watch_once(&self, watcher: &mut Watcher, now: f64) -> Result<usize, StoreError> {
@@ -154,8 +183,9 @@ impl App {
     fn import_names(&self, watcher: &mut Watcher, entries: &[pitwall::store::watch::Entry], names: impl Iterator<Item = String>) -> Result<usize, StoreError> {
         let Ok(dir) = self.telemetry() else { return Ok(0) };
         let (mut n, mut waiting) = (0, Vec::new());
+        let liveries = self.store().liveries()?;
         for name in names {
-            match analyse_file(&dir.join(&name)) {
+            match analyse_file(&dir.join(&name), &liveries) {
                 Ok(s) => {
                     self.store().save(&s)?;
                     if let Some(e) = entries.iter().find(|e| e.name == name) {
@@ -178,9 +208,10 @@ impl App {
     }
 
     /* Re-analyses stored stints from their recordings: every one with
-       `force`, else those of another metrics version.  */
+       `force`, else the stale ones (another metrics version or vehicle).  */
     pub fn recompute(&self, force: bool) -> Result<usize, String> {
         let dir = self.telemetry()?;
+        let liveries = self.store().liveries().map_err(|e| e.to_string())?;
         let names: Vec<String> = if force {
             self.store().imported().map_err(|e| e.to_string())?.into_keys().collect()
         } else {
@@ -192,7 +223,7 @@ impl App {
             if !path.is_file() || pitwall::telemetry::duckdb::wal_of(&path).exists() {
                 continue;
             }
-            match analyse_file(&path) {
+            match analyse_file(&path, &liveries) {
                 Ok(s) => {
                     self.store().save(&s).map_err(|e| e.to_string())?;
                     done += 1;

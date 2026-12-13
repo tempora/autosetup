@@ -12,6 +12,11 @@
    different version is stale and re-analysed from the recording.  Times are
    Unix seconds, UTC.  LMU's files are only ever read through a private copy
    (DuckDbRecording::open_copy).
+   A stint is analysed with its vehicle's wheelbase: liveries maps the whole
+   CarName to its LMU vehicle, from the game's car list (lmu::vehicles) or
+   picked by the driver for a livery the list lacks.  A stint analysed under
+   another vehicle than its livery's is stale like one of another
+   METRICS_VERSION.
    plan_for assembles the planner's input for a stint from the store.  A
    stint without a flying lap is asked about: unless the driver said it was
    fine, the proposal is built from the latest earlier stint of the car and
@@ -33,6 +38,7 @@ use thiserror::Error;
 
 use crate::chassis::CarClass;
 use crate::lmu::builds::{BuildHistory, GameBuild};
+use crate::lmu::vehicles::Vehicle;
 use crate::lmu::writer::Written;
 use crate::metrics::balance::CellStats;
 use crate::metrics::{analyse_stint, StintMetrics, METRICS_VERSION};
@@ -77,7 +83,17 @@ create table if not exists recordings (
     metrics_version integer not null,
     metrics         varchar,            -- StintMetrics JSON; null when unusable
     error           varchar,            -- why it is unusable
-    imported_at     bigint not null
+    imported_at     bigint not null,
+    vehicle         varchar,            -- LMU vehicle folder the metrics were analysed with
+    livery          varchar             -- whole CarName
+);
+alter table recordings add column if not exists vehicle varchar;
+alter table recordings add column if not exists livery varchar;
+create table if not exists liveries (
+    livery          varchar primary key,
+    vehicle         varchar not null,   -- LMU vehicle folder
+    name            varchar not null,   -- model name
+    class           varchar not null
 );
 create table if not exists game_builds (
     id              varchar primary key,
@@ -156,6 +172,8 @@ pub struct StoredStint {
     pub file_mtime: i64,
     pub meta: SessionMeta,
     pub signature: String,
+    // LMU vehicle folder the metrics were analysed with; None: class wheelbase.
+    pub vehicle: Option<String>,
     // Err: why the recording can't be used.
     pub metrics: Result<StintMetrics, String>,
 }
@@ -173,8 +191,9 @@ impl StoredStint {
 /* Reads and analyses one recording from a private copy; the slow part of an
    import, done without the store.  Err only for a recording that may still
    be readable later (locked by LMU, gone, unreadable file system); a
-   recording that reads but can't be analysed comes back unusable.  */
-pub fn analyse_file(path: &Path) -> Result<StoredStint, StoreError> {
+   recording that reads but can't be analysed comes back unusable.
+   `liveries`: Store::liveries.  */
+pub fn analyse_file(path: &Path, liveries: &HashMap<String, Vehicle>) -> Result<StoredStint, StoreError> {
     let stat = std::fs::metadata(path)?;
     let file_mtime = stat.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
     let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -184,6 +203,7 @@ pub fn analyse_file(path: &Path) -> Result<StoredStint, StoreError> {
         file_size: stat.len(),
         file_mtime,
         signature: meta.setup.signature(),
+        vehicle: None,
         meta,
         metrics: Err(why),
     };
@@ -196,10 +216,9 @@ pub fn analyse_file(path: &Path) -> Result<StoredStint, StoreError> {
         Ok(m) => m,
         Err(e) => return Ok(unusable(empty_meta(), e.to_string())),
     };
-    Ok(match analyse_stint(&rec) {
-        Ok(m) => StoredStint { id: 0, file_name, file_size: stat.len(), file_mtime, signature: meta.setup.signature(), meta, metrics: Ok(m) },
-        Err(e) => unusable(meta, e.to_string()),
-    })
+    let vehicle = liveries.get(&meta.livery).map(|v| v.folder.clone());
+    let metrics = analyse_stint(&rec, vehicle.as_deref()).map_err(|e| e.to_string());
+    Ok(StoredStint { id: 0, file_name, file_size: stat.len(), file_mtime, signature: meta.setup.signature(), vehicle, meta, metrics })
 }
 
 fn empty_meta() -> SessionMeta {
@@ -207,6 +226,7 @@ fn empty_meta() -> SessionMeta {
         track: String::new(),
         layout: String::new(),
         car_name: String::new(),
+        livery: String::new(),
         car_class: String::new(),
         session_type: String::new(),
         recorded_at: None,
@@ -255,7 +275,7 @@ pub struct Planned {
 }
 
 const STINT_COLUMNS: &str =
-    "id, file_name, file_size, file_mtime, recorded_at, track, layout, car_name, car_class, session_type, signature, setup, metrics, error";
+    "id, file_name, file_size, file_mtime, recorded_at, track, layout, car_name, car_class, session_type, signature, setup, metrics, error, vehicle, livery";
 
 pub struct Store {
     conn: Connection,
@@ -291,7 +311,7 @@ impl Store {
             None => self.conn.query_row("select nextval('recording_id')", [], |r| r.get(0))?,
         };
         self.conn.execute(
-            &format!("insert or replace into recordings ({STINT_COLUMNS}, metrics_version, imported_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+            &format!("insert or replace into recordings ({STINT_COLUMNS}, metrics_version, imported_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
             params![
                 id,
                 s.file_name,
@@ -307,6 +327,8 @@ impl Store {
                 serde_json::to_string(&s.meta.setup)?,
                 metrics,
                 error,
+                s.vehicle,
+                s.meta.livery,
                 METRICS_VERSION,
                 now(),
             ],
@@ -315,7 +337,7 @@ impl Store {
     }
 
     pub fn import(&self, path: &Path) -> Result<StoredStint, StoreError> {
-        let mut s = analyse_file(path)?;
+        let mut s = analyse_file(path, &self.liveries()?)?;
         s.id = self.save(&s)?;
         Ok(s)
     }
@@ -338,9 +360,13 @@ impl Store {
         self.query_stints("where metrics is not null", &[])
     }
 
-    // Recordings analysed by another METRICS_VERSION, newest first.
+    // Recordings analysed by another METRICS_VERSION or vehicle than their livery's, newest first.
     pub fn stale(&self) -> Result<Vec<String>, StoreError> {
-        let mut stmt = self.conn.prepare("select file_name from recordings where metrics_version <> ? order by recorded_at desc nulls last, file_name desc")?;
+        let mut stmt = self.conn.prepare(
+            "select file_name from recordings r left join liveries l on l.livery = r.livery
+             where r.metrics_version <> ? or (l.vehicle is not null and r.vehicle is distinct from l.vehicle)
+             order by recorded_at desc nulls last, file_name desc",
+        )?;
         let rows = stmt.query_map([METRICS_VERSION], |r| r.get::<_, String>(0))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -372,11 +398,11 @@ impl Store {
             Ok((
                 (r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?, r.get::<_, Option<i64>>(4)?),
                 (r.get::<_, String>(5)?, r.get::<_, String>(6)?, r.get::<_, String>(7)?, r.get::<_, String>(8)?, r.get::<_, String>(9)?),
-                (r.get::<_, String>(10)?, r.get::<_, String>(11)?, r.get::<_, Option<String>>(12)?, r.get::<_, Option<String>>(13)?),
+                (r.get::<_, String>(10)?, r.get::<_, String>(11)?, r.get::<_, Option<String>>(12)?, r.get::<_, Option<String>>(13)?, r.get::<_, Option<String>>(14)?, r.get::<_, Option<String>>(15)?),
             ))
         })?;
         rows.map(|row| {
-            let ((id, file_name, size, file_mtime, recorded_at), (track, layout, car_name, car_class, session_type), (signature, setup, metrics, error)) = row?;
+            let ((id, file_name, size, file_mtime, recorded_at), (track, layout, car_name, car_class, session_type), (signature, setup, metrics, error, vehicle, livery)) = row?;
             let metrics = match metrics {
                 Some(json) => Ok(serde_json::from_str(&json)?),
                 None => Err(error.unwrap_or_default()),
@@ -386,12 +412,51 @@ impl Store {
                 file_name,
                 file_size: size as u64,
                 file_mtime,
-                meta: SessionMeta { track, layout, car_name, car_class, session_type, recorded_at, setup: serde_json::from_str(&setup)? },
+                meta: SessionMeta {
+                    track,
+                    layout,
+                    car_name,
+                    livery: livery.unwrap_or_default(),
+                    car_class,
+                    session_type,
+                    recorded_at,
+                    setup: serde_json::from_str(&setup)?,
+                },
                 signature,
+                vehicle,
                 metrics,
             })
         })
         .collect()
+    }
+
+    // -- liveries ------------------------------------------------------------
+
+    // Whole CarName → its vehicle.
+    pub fn liveries(&self) -> Result<HashMap<String, Vehicle>, StoreError> {
+        let mut stmt = self.conn.prepare("select livery, vehicle, name, class from liveries")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, Vehicle { folder: r.get(1)?, name: r.get(2)?, class: r.get(3)? })))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /* Stores liveries with their vehicles: the game's list
+       (lmu::vehicles::parse_car_list) or one the driver picked.  Returns how
+       many are new or moved to another vehicle; their stints turn stale.  */
+    pub fn note_liveries(&self, list: &HashMap<String, Vehicle>) -> Result<usize, StoreError> {
+        let known = self.liveries()?;
+        let changed: Vec<_> = list.iter().filter(|(livery, v)| known.get(*livery) != Some(*v)).collect();
+        for (livery, v) in &changed {
+            self.conn.execute("insert or replace into liveries values (?, ?, ?, ?)", params![livery, v.folder, v.name, v.class])?;
+        }
+        Ok(changed.len())
+    }
+
+    // Every vehicle a livery maps to, once per folder, by class and name.
+    pub fn vehicles(&self) -> Result<Vec<Vehicle>, StoreError> {
+        let by_folder: std::collections::BTreeMap<String, Vehicle> = self.liveries()?.into_values().map(|v| (v.folder.clone(), v)).collect();
+        let mut v: Vec<Vehicle> = by_folder.into_values().collect();
+        v.sort_by(|a, b| (&a.class, &a.name).cmp(&(&b.class, &b.name)));
+        Ok(v)
     }
 
     // -- game builds ---------------------------------------------------------

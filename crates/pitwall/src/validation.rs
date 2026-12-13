@@ -312,7 +312,7 @@ mod tests {
     use crate::physics::VehicleParams;
     use crate::telemetry::duckdb::DuckDbRecording;
     use crate::telemetry::TelemetrySource;
-    use crate::testdata::local_recordings;
+    use crate::testdata::{local_liveries, local_recordings};
 
     const MIN_CLASS_PAIRS: usize = 10;
 
@@ -322,10 +322,13 @@ mod tests {
        calibrated model to beat the uncalibrated class baseline.  With
        PITWALL_WRITE_CALIBRATION set it writes calibration.json, which the
        planner loads.
-       Run: cargo test -p pitwall --release -- --ignored --nocapture  */
+       Run: cargo test -p pitwall --release -- --ignored --nocapture
+       (with PITWALL_CAR_LIST for per-vehicle wheelbases).  */
     #[test]
     #[ignore = "requires PITWALL_TELEMETRY_DIR with LMU .duckdb recordings"]
     fn real_holdout_pairs_calibrate_and_prune_terms() {
+        let liveries = local_liveries();
+        println!("{} liveries with a known vehicle", liveries.len());
         let stints: Vec<Stint> = local_recordings()
             .into_iter()
             .filter_map(|path| {
@@ -336,7 +339,7 @@ mod tests {
                     println!("{name}: skipped (no CarSetup; LMU not in English?)");
                     return None;
                 }
-                let m = analyse_stint(&rec).map_err(|e| println!("{name}: skipped ({e})")).ok()?;
+                let m = analyse_stint(&rec, liveries.get(&meta.livery).map(|v| v.folder.as_str())).map_err(|e| println!("{name}: skipped ({e})")).ok()?;
                 Some(Stint::new(name, &meta, &m))
             })
             .collect();

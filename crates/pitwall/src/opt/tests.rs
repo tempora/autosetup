@@ -749,7 +749,7 @@ mod release_gate {
             if meta.setup.params.is_empty() {
                 continue;
             }
-            let Ok(m) = analyse_stint(&rec) else { continue };
+            let Ok(m) = analyse_stint(&rec, None) else { continue };
             let label = path.file_name().unwrap().to_string_lossy().to_string();
             groups.entry((meta.setup.signature(), meta.layout.clone())).or_default().push((label, meta, m));
         }

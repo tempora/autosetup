@@ -161,12 +161,26 @@ function outline(box, map) {
 // ---------- history: one group per car and track, sessions inside ----------
 async function loadHistory() {
  let sessions = [];
- try { sessions = (await api("/api/sessions")).sessions; } catch (e) { showError(e.message); }
+ try { const r = await api("/api/sessions"); sessions = r.sessions; S.vehicles = r.vehicles || []; } catch (e) { showError(e.message); }
  const m = new Map();
- sessions.filter(s => s.laps > 0).forEach(s => { const k = s.car_name + "|" + s.track; if (!m.has(k)) m.set(k, {k, car: s.car_name, model: s.model ? carName(s.model) : "", track: s.track, cls: className(s.car_class), sess: []}); m.get(k).sess.push(s); });
+ sessions.filter(s => s.laps > 0).forEach(s => { const k = s.car_name + "|" + s.track; if (!m.has(k)) m.set(k, {k, car: s.car_name, model: s.model || "", track: s.track, cls: className(s.car_class), rcls: s.car_class, unknown: new Set(), sess: []}); const g = m.get(k); g.sess.push(s); if (!s.model) g.unknown.add(s.livery); });
  S.groups = [...m.values()].map(g => { g.sess.sort((a, b) => when(b.recorded_at).k.localeCompare(when(a.recorded_at).k)); const bs = g.sess.map(s => s.best).filter(v => v != null); g.best = bs.length ? Math.min(...bs) : null; g.laps = g.sess.reduce((a, s) => a + s.laps, 0); g.last = when(g.sess[0].recorded_at); return g; });
  if (!S.hopen.size && S.groups.length) S.hopen.add([...S.groups].sort((a, b) => b.last.k.localeCompare(a.last.k))[0].k);
  renderHistory();
+}
+
+// A livery LMU's car list lacks (an older season): the driver says which car it is.
+function pickCar(g, opts) {
+ const row = el("label", {class: "pickcar"}), sel = el("select");
+ sel.append(el("option", {value: ""}, t("history.pickcar")), ...opts.map(v => el("option", {value: v.folder}, v.name)));
+ sel.onchange = async () => {
+  if (!sel.value) return;
+  sel.disabled = true;
+  try { for (const livery of g.unknown) await api("/api/livery", {livery, vehicle: sel.value}); } catch (e) { showError(e.message); }
+  await loadHistory();
+ };
+ row.append(el("span", {}, t("history.whichcar")), sel);
+ return row;
 }
 
 // Best so far, session by session.
@@ -206,6 +220,8 @@ function renderHistory() {
    hb.onclick = () => { S.hopen.has(g.k) ? S.hopen.delete(g.k) : S.hopen.add(g.k); renderList(); };
    d.append(hb);
    if (open) {
+    const opts = (S.vehicles || []).filter(v => v.class === g.rcls);
+    if (g.unknown.size && opts.length) d.append(pickCar(g, opts));
     const ss = el("div", {class: "hsess"}), hd = el("div", {class: "shead"});
     for (const k of ["history.h_session", "history.h_stints", "history.h_laps", "history.h_best", "history.h_tobest"]) hd.append(el("span", {}, t(k)));
     hd.append(el("span")); ss.append(hd);

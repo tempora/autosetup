@@ -28,6 +28,7 @@ mod webdir;
 mod tests;
 
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -86,12 +87,19 @@ fn start_threads(app: &Arc<App>) {
                 Ok(_) => {}
                 Err(e) => a.status().last_error = Some(e.to_string()),
             }
+            if a.relabelled.swap(false, Ordering::Relaxed) {
+                if let Err(e) = a.recompute(false) {
+                    a.status().last_error = Some(e);
+                }
+            }
             std::thread::sleep(WATCH_EVERY);
         }
     });
     let a = Arc::clone(app);
     std::thread::spawn(move || loop {
-        let state = live::poll(a.game_running());
+        let running = a.game_running();
+        a.sync_liveries(running);
+        let state = live::poll(running);
         *a.live.lock().unwrap_or_else(|e| e.into_inner()) = state;
         std::thread::sleep(LIVE_EVERY);
     });

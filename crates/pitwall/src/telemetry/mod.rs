@@ -161,7 +161,10 @@ pub struct SessionMeta {
     pub track: String,
     // TrackLayout, falling back to TrackName.
     pub layout: String,
+    // CarName up to its series suffix: "TF Sport 2026 #2".
     pub car_name: String,
+    // The whole CarName, "TF Sport 2026 #2:LM", as LMU's car list names it (lmu::vehicles).
+    pub livery: String,
     pub car_class: String,
     pub session_type: String,
     // RecordingTime as Unix seconds (UTC); None when absent or malformed.

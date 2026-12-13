@@ -137,3 +137,16 @@ fn every_route_answers_on_real_recordings() {
     drop(app);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/* Reads the livery list from a running LMU: every livery maps to a vehicle
+   folder that exists in the install.  */
+#[test]
+#[ignore = "requires LMU running (its REST API on 127.0.0.1:6397)"]
+fn the_running_game_lists_each_livery_with_an_installed_vehicle() {
+    let list = crate::live::car_list().expect("no livery list from LMU");
+    let vehicles = pitwall::lmu::paths::find_install().unwrap().root.join("Installed").join("Vehicles");
+    assert!(list.len() > 100, "only {} liveries", list.len());
+    for (livery, vehicle) in &list {
+        assert!(vehicles.join(&vehicle.folder).is_dir(), "{livery}: {} not installed", vehicle.folder);
+    }
+}
