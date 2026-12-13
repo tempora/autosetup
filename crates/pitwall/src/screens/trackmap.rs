@@ -148,9 +148,8 @@ pub fn track_map(store: &Store, layout: &str, telemetry_dir: &Path) -> Result<Op
         }
     }
     let mut candidates: Vec<(f64, StoredStint)> = store
-        .usable_stints()?
+        .stints_for_layout(layout)?
         .into_iter()
-        .filter(|s| s.meta.layout == layout)
         .filter_map(|s| {
             let best = s.usable()?.laps.iter().filter(|l| l.is_flying()).map(|l| l.time().raw()).min_by(f64::total_cmp)?;
             Some((best, s))

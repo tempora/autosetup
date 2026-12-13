@@ -151,6 +151,47 @@ impl DimKind {
             Self::TcSlip => "TC slip",
         }
     }
+
+    #[inline]
+    pub(crate) fn set_fraction(self, mv: &mut MechanicalSetup, frac: f64) {
+        match self {
+            Self::FrontWing => mv.front_wing = frac,
+            Self::RearWing => mv.wing = frac,
+            Self::RideHeightFront => mv.ride_height.front = frac,
+            Self::RideHeightRear => mv.ride_height.rear = frac,
+            Self::ArbFront => mv.arb.front = frac,
+            Self::ArbRear => mv.arb.rear = frac,
+            Self::SpringFront => mv.spring.front = frac,
+            Self::SpringRear => mv.spring.rear = frac,
+            Self::ToeFront => mv.toe.front = frac,
+            Self::ToeRear => mv.toe.rear = frac,
+            Self::SlowBumpFront => mv.slow_bump.front = frac,
+            Self::SlowBumpRear => mv.slow_bump.rear = frac,
+            Self::SlowReboundFront => mv.slow_rebound.front = frac,
+            Self::SlowReboundRear => mv.slow_rebound.rear = frac,
+            Self::DiffPreload => mv.diff_preload = frac,
+            Self::DiffPower => mv.diff_power = frac,
+            Self::DiffCoast => mv.diff_coast = frac,
+            // LMU's brake balance index runs rearward (higher index = less front bias).
+            Self::BrakeBias => mv.brake_bias = 1.0 - frac,
+            Self::TcMap => mv.tc.map = frac,
+            Self::TcCut => mv.tc.cut = frac,
+            Self::TcSlip => mv.tc.slip = frac,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct KeyRange {
+    min: i32,
+    hi: i32,
+}
+
+impl KeyRange {
+    #[inline]
+    fn fraction(self, v: i32) -> f64 {
+        f64::from(v.clamp(self.min, self.hi) - self.min) / f64::from(self.hi - self.min)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -175,6 +216,9 @@ pub struct Space {
     pub dims: Vec<Dim>,
     // (key, index) set by deterministic rules on every candidate.
     pub fixed: Vec<(String, i32)>,
+    driven_mv: MechanicalSetup,
+    fixed_mv: MechanicalSetup,
+    ranges: Vec<(KeyRange, Option<KeyRange>)>,
 }
 
 // Click index per Dim, aligned with Space::dims.
@@ -182,24 +226,41 @@ pub type Candidate = Vec<i32>;
 
 impl Space {
     pub fn new(setup: &CarSetup, class: CarClass, locks: &BTreeSet<String>) -> Self {
-        let dims = DimKind::ALL
+        let mut dims = Vec::new();
+        let mut ranges = Vec::new();
+        for kind in DimKind::ALL
             .into_iter()
             .filter(|k| !(class.front_ride_height_at_min() && *k == DimKind::RideHeightFront))
-            .filter_map(|kind| {
-                let params: Vec<_> = kind.keys().iter().map(|k| setup.params.get(*k)).collect::<Option<_>>()?;
-                if params.iter().any(|p| !p.adjustable()) || kind.keys().iter().any(|k| locks.contains(*k)) {
-                    return None;
-                }
-                let base = (params.iter().map(|p| f64::from(p.value)).sum::<f64>() / params.len() as f64).round() as i32;
-                Some(Dim { kind, lo: params[0].min, hi: params[0].max_exclusive - 1, base })
-            })
-            .collect();
-        Self { setup: setup.clone(), dims, fixed: Vec::new() }
+        {
+            let Some(params): Option<Vec<_>> = kind.keys().iter().map(|k| setup.params.get(*k)).collect() else {
+                continue;
+            };
+            if params.iter().any(|p| !p.adjustable()) || kind.keys().iter().any(|k| locks.contains(*k)) {
+                continue;
+            }
+            let base = (params.iter().map(|p| f64::from(p.value)).sum::<f64>() / params.len() as f64).round() as i32;
+            let r0 = KeyRange { min: params[0].min, hi: params[0].max_exclusive - 1 };
+            let r1 = params.get(1).map(|p| KeyRange { min: p.min, hi: p.max_exclusive - 1 });
+            dims.push(Dim { kind, lo: r0.min, hi: r0.hi, base });
+            ranges.push((r0, r1));
+        }
+        let driven_mv = setup.mechanical_vector();
+        Self { setup: setup.clone(), dims, fixed: Vec::new(), driven_mv, fixed_mv: driven_mv, ranges }
     }
 
     pub fn with_fixed(mut self, fixed: Vec<(String, i32)>) -> Self {
+        let mut out = self.setup.clone();
+        for (key, v) in &fixed {
+            out.set_value(key, *v);
+        }
+        self.fixed_mv = out.mechanical_vector();
         self.fixed = fixed;
         self
+    }
+
+    #[inline]
+    pub fn driven_mechanical(&self) -> MechanicalSetup {
+        self.driven_mv
     }
 
     pub fn base(&self) -> Candidate {
@@ -219,28 +280,62 @@ impl Space {
         out
     }
 
+    #[inline]
     pub fn mechanical(&self, cand: &[i32]) -> MechanicalSetup {
-        self.apply(cand).mechanical_vector()
+        let mut mv = self.fixed_mv;
+        for ((d, &(r0, r1)), &v) in self.dims.iter().zip(&self.ranges).zip(cand) {
+            let frac = match r1 {
+                Some(r1) => 0.5 * (r0.fraction(v) + r1.fraction(v)),
+                None => r0.fraction(v),
+            };
+            d.kind.set_fraction(&mut mv, frac);
+        }
+        mv
+    }
+
+    // Visits candidates one or two single-click moves away from `from`, reusing a stack buffer.
+    pub(crate) fn for_each_neighbour(&self, from: &[i32], mut f: impl FnMut(&[i32])) {
+        assert!(self.dims.len() <= DimKind::ALL.len());
+        let mut singles = [(0usize, 0i32); DimKind::ALL.len() * 2];
+        let mut n_singles = 0usize;
+        for (i, d) in self.dims.iter().enumerate() {
+            for s in [-1, 1] {
+                if d.clamp(from[i] + s) != from[i] {
+                    singles[n_singles] = (i, s);
+                    n_singles += 1;
+                }
+            }
+        }
+        let mut buf = [0i32; DimKind::ALL.len()];
+        let n = from.len();
+        buf[..n].copy_from_slice(from);
+        for &(i, s) in &singles[..n_singles] {
+            let orig = buf[i];
+            buf[i] = self.dims[i].clamp(orig + s);
+            f(&buf[..n]);
+            buf[i] = orig;
+        }
+        for a in 0..n_singles {
+            let (ia, sa) = singles[a];
+            let orig_a = buf[ia];
+            buf[ia] = self.dims[ia].clamp(orig_a + sa);
+            for &(ib, sb) in &singles[a + 1..n_singles] {
+                if ib == ia {
+                    continue;
+                }
+                let orig_b = buf[ib];
+                buf[ib] = self.dims[ib].clamp(orig_b + sb);
+                f(&buf[..n]);
+                buf[ib] = orig_b;
+            }
+            buf[ia] = orig_a;
+        }
     }
 
     // Candidates one or two single-click moves away from `from`, within reach.
     pub fn neighbours(&self, from: &[i32]) -> Vec<Candidate> {
-        let singles: Vec<(usize, i32)> = self
-            .dims
-            .iter()
-            .enumerate()
-            .flat_map(|(i, d)| [-1, 1].into_iter().map(move |s| (i, s)).filter(move |&(_, s)| d.clamp(from[i] + s) != from[i]))
-            .collect();
-        let step = |moves: &[(usize, i32)]| -> Candidate {
-            let mut c = from.to_vec();
-            for &(i, s) in moves {
-                c[i] = self.dims[i].clamp(c[i] + s);
-            }
-            c
-        };
-        let pairs = singles.iter().enumerate().flat_map(|(a, &ma)| {
-            singles[a + 1..].iter().filter(move |mb| mb.0 != ma.0).map(move |&mb| step(&[ma, mb]))
-        });
-        singles.iter().map(|&m| step(&[m])).chain(pairs).collect()
+        let mut out = Vec::new();
+        self.for_each_neighbour(from, |c| out.push(c.to_vec()));
+        out
     }
 }

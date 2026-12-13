@@ -47,11 +47,12 @@ use crate::lmu::builds::{BuildHistory, GameBuild};
 use crate::lmu::vehicles::Vehicle;
 use crate::lmu::writer::Written;
 use crate::metrics::balance::CellStats;
+use crate::metrics::laps::Lap;
 use crate::metrics::{analyse_stint, StintMetrics, METRICS_VERSION};
 use crate::opt::dampers::DamperStint;
 use crate::opt::solve::{AeroTrim, DriverFlags, Toggles};
 use crate::opt::target::Sliders;
-use crate::opt::{plan, PlanInput, Proposal};
+use crate::opt::{plan, plan_balance_only, PlanInput, Proposal};
 use crate::physics::calibration::model_for_car;
 use crate::setup::{fnv1a64_hex, CarSetup};
 use crate::telemetry::duckdb::DuckDbRecording;
@@ -323,6 +324,25 @@ pub struct Planned {
     pub proposal: Proposal,
 }
 
+// Per-stint session metadata and laps, without deserializing full metrics or setup.
+#[derive(Debug, Clone)]
+pub struct StintLaps {
+    pub id: i64,
+    pub file_mtime: i64,
+    pub recorded_at: Option<i64>,
+    pub track: String,
+    pub layout: String,
+    pub car_name: String,
+    pub livery: String,
+    pub car_class: String,
+    pub laps: Vec<Lap>,
+}
+
+#[derive(Deserialize)]
+struct LapsOnly {
+    laps: Vec<Lap>,
+}
+
 const STINT_COLUMNS: &str =
     "id, file_name, file_size, file_mtime, recorded_at, track, layout, car_name, car_class, session_type, signature, setup, metrics, error, vehicle, livery";
 
@@ -402,6 +422,66 @@ impl Store {
     // Usable stints of one car model and layout, oldest first.
     pub fn stints_of(&self, signature: &str, layout: &str) -> Result<Vec<StoredStint>, StoreError> {
         self.query_stints("where metrics is not null and signature = ? and layout = ?", &[signature, layout])
+    }
+
+    // Usable stints of one car name and layout, oldest first.
+    pub fn stints_by_context(&self, car_name: &str, layout: &str) -> Result<Vec<StoredStint>, StoreError> {
+        self.query_stints("where metrics is not null and car_name = ? and layout = ?", &[car_name, layout])
+    }
+
+    // Usable stints of one layout, oldest first.
+    pub fn stints_for_layout(&self, layout: &str) -> Result<Vec<StoredStint>, StoreError> {
+        self.query_stints("where metrics is not null and layout = ?", &[layout])
+    }
+
+    // Recorded setups of one car model, without loading or parsing metrics.
+    pub fn setups_of(&self, signature: &str) -> Result<Vec<CarSetup>, StoreError> {
+        let mut stmt = self.conn.prepare("select setup from recordings where metrics is not null and signature = ?")?;
+        let rows = stmt.query_map([signature], |r| r.get::<_, String>(0))?;
+        rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
+    }
+
+    // Usable stint ids of one car model and layout, oldest first.
+    pub fn stint_ids_of(&self, signature: &str, layout: &str) -> Result<Vec<i64>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "select id from recordings where metrics is not null and signature = ? and layout = ? order by recorded_at nulls last, file_name",
+        )?;
+        let rows = stmt.query_map([signature, layout], |r| r.get::<_, i64>(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    // Car class per car signature for usable recordings, without loading JSON columns.
+    pub fn signature_classes(&self) -> Result<HashMap<String, String>, StoreError> {
+        let mut stmt = self.conn.prepare("select distinct signature, car_class from recordings where metrics is not null")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    // Session metadata and laps of every usable stint, oldest first.
+    pub fn stint_laps(&self) -> Result<Vec<StintLaps>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "select id, file_mtime, recorded_at, track, layout, car_name, livery, car_class, metrics
+             from recordings where metrics is not null order by recorded_at nulls last, file_name",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, Option<i64>>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, Option<String>>(6)?,
+                r.get::<_, String>(7)?,
+                r.get::<_, String>(8)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (id, file_mtime, recorded_at, track, layout, car_name, livery, car_class, metrics) = row?;
+            let LapsOnly { laps } = serde_json::from_str(&metrics)?;
+            Ok(StintLaps { id, file_mtime, recorded_at, track, layout, car_name, livery: livery.unwrap_or_default(), car_class, laps })
+        })
+        .collect()
     }
 
     // Every usable stint, oldest first.
@@ -574,17 +654,34 @@ impl Store {
     // Sliders for a stint, inheriting the latest earlier stint's sliders for
     // the same car and layout when this stint has no explicit row of its own.
     pub fn effective_sliders(&self, stint: &StoredStint) -> Result<Sliders, StoreError> {
+        use crate::units::Degrees;
         if let Some(s) = self.own_sliders(&stint.file_name)? {
             return Ok(s);
         }
-        let history = self.stints_of(&stint.signature, &stint.meta.layout)?;
-        let upto = history.iter().position(|s| s.file_name == stint.file_name).unwrap_or(history.len());
-        for earlier in history[..upto].iter().rev() {
-            if let Some(s) = self.own_sliders(&earlier.file_name)? {
-                return Ok(s);
+        let mut stmt = self.conn.prepare(
+            "select r.file_name, s.front, s.rear, s.fast
+             from recordings r left join sliders s on s.file_name = r.file_name
+             where r.metrics is not null and r.signature = ? and r.layout = ?
+             order by r.recorded_at nulls last, r.file_name",
+        )?;
+        let rows: Vec<(String, Option<f64>, Option<f64>, Option<f64>)> = stmt
+            .query_map([&stint.signature, &stint.meta.layout], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<Result<_, _>>()?;
+        let upto = rows.iter().position(|(f, ..)| f == &stint.file_name).unwrap_or(rows.len());
+        for (_, f, r, s) in rows[..upto].iter().rev() {
+            if let (Some(f), Some(r), Some(s)) = (*f, *r, *s) {
+                return Ok(Sliders { front: Degrees::new(f), rear: Degrees::new(r), fast: Degrees::new(s) });
             }
         }
         Ok(Sliders::default())
+    }
+
+    // Sliders for a proposal requested on `file_name` whose resolved base stint is `base`.
+    pub fn sliders_for(&self, file_name: &str, base: &StoredStint) -> Result<Sliders, StoreError> {
+        match self.own_sliders(file_name)? {
+            Some(s) => Ok(s),
+            None => self.effective_sliders(base),
+        }
     }
 
     // -- locks ---------------------------------------------------------------
@@ -662,6 +759,18 @@ impl Store {
         })
     }
 
+    // Resolves (base stint, undone short stint) for `file_name` without running the solver.
+    pub fn resolve_base(&self, file_name: &str) -> Result<Option<(StoredStint, Option<StoredStint>)>, StoreError> {
+        let Some(stint) = self.stint(file_name)?.filter(|s| s.usable().is_some()) else { return Ok(None) };
+        let flying = |s: &StoredStint| s.usable().is_some_and(|m| m.laps.iter().any(|l| l.is_flying()));
+        if flying(&stint) || self.rating(&stint.file_name)?.and_then(|r| r.undrivable) == Some(false) {
+            return Ok(Some((stint, None)));
+        }
+        let history = self.stints_of(&stint.signature, &stint.meta.layout)?;
+        let upto = history.iter().position(|s| s.file_name == stint.file_name).unwrap_or(history.len());
+        Ok(Some(self.base_of(stint, &history[..upto])?))
+    }
+
     /* The proposal for `file_name` with everything the store knows: the
        driver's rating and sliders on that stint, the car and layout's locks
        and damper history, the car model's fingerprint, and its calibration.
@@ -677,15 +786,21 @@ impl Store {
     }
 
     fn plan_with(&self, file_name: &str, toggles: Toggles, safe: bool) -> Result<Option<Planned>, StoreError> {
-        let Some(stint) = self.stint(file_name)?.filter(|s| s.usable().is_some()) else { return Ok(None) };
-        let history = self.stints_of(&stint.signature, &stint.meta.layout)?;
-        let upto = history.iter().position(|s| s.file_name == stint.file_name).unwrap_or(history.len());
-        let (base, undone) = self.base_of(stint, &history[..upto])?;
-        let until = history.iter().position(|s| s.file_name == base.file_name).map_or(history.len(), |i| i + 1);
-        let damper_history: Vec<DamperStint> = history[..until]
-            .iter()
-            .filter_map(|s| s.usable().map(|m| DamperStint::new(s.meta.setup.clone(), m)))
-            .collect();
+        let (base, undone, damper_history) = if safe {
+            let Some((base, undone)) = self.resolve_base(file_name)? else { return Ok(None) };
+            (base, undone, Vec::new())
+        } else {
+            let Some(stint) = self.stint(file_name)?.filter(|s| s.usable().is_some()) else { return Ok(None) };
+            let history = self.stints_of(&stint.signature, &stint.meta.layout)?;
+            let upto = history.iter().position(|s| s.file_name == stint.file_name).unwrap_or(history.len());
+            let (base, undone) = self.base_of(stint, &history[..upto])?;
+            let until = history.iter().position(|s| s.file_name == base.file_name).map_or(history.len(), |i| i + 1);
+            let damper_history: Vec<DamperStint> = history[..until]
+                .iter()
+                .filter_map(|s| s.usable().map(|m| DamperStint::new(s.meta.setup.clone(), m)))
+                .collect();
+            (base, undone, damper_history)
+        };
         let rating = self.rating(file_name)?.unwrap_or_default();
         let flags = DriverFlags {
             kerbs_unstable: rating.kerbs_unstable,
@@ -693,7 +808,7 @@ impl Store {
             aero_trim: rating.aero_trim,
             undrivable: undone.as_ref().map(|s| s.meta.setup.clone()),
         };
-        let fingerprint = self.fingerprint(&base.signature)?;
+        let fingerprint = if safe { None } else { self.fingerprint(&base.signature)? };
         let m = base.usable().expect("base stints are usable");
         let cells = m.cells_off_kerb();
         let (model, verification) = model_for_car(m.class, &base.signature);
@@ -702,13 +817,10 @@ impl Store {
             let step = m.class.feel_step();
             (Some(cells.as_slice()), Sliders { front: step, rear: step, fast: crate::units::Degrees::ZERO })
         } else {
-            let sliders = match self.own_sliders(file_name)? {
-                Some(s) => s,
-                None => self.effective_sliders(&base)?,
-            };
+            let sliders = self.sliders_for(file_name, &base)?;
             (fingerprint.as_ref().map(|f| f.cells.as_slice()), sliders)
         };
-        let proposal = plan(&model, &PlanInput {
+        let input = PlanInput {
             class: m.class,
             setup: &base.meta.setup,
             cells: &cells,
@@ -720,7 +832,8 @@ impl Store {
             toggles,
             locks: self.locks(&base.signature, &base.meta.layout)?,
             verification,
-        });
+        };
+        let proposal = if safe { plan_balance_only(&model, &input) } else { plan(&model, &input) };
         Ok(Some(Planned { base, undone, proposal }))
     }
 

@@ -183,240 +183,445 @@ pub struct Solver<'a, M: MechanicalModel> {
     pub toggles: Toggles,
 }
 
+const MAX_DIMS: usize = DimKind::ALL.len();
+type CandKey = [i32; MAX_DIMS];
+
+const GATE_BALANCE: u8 = 1 << 0;
+const GATE_UNDRIVABLE: u8 = 1 << 1;
+const GATE_KERB: u8 = 1 << 2;
+const GATE_COUNTERSTEER: u8 = 1 << 3;
+const GATES: [(u8, Gate); 4] = [
+    (GATE_BALANCE, Gate::Balance),
+    (GATE_UNDRIVABLE, Gate::Undrivable),
+    (GATE_KERB, Gate::KerbStiffening),
+    (GATE_COUNTERSTEER, Gate::Countersteer),
+];
+
+#[inline]
+fn cand_key(cand: &[i32]) -> CandKey {
+    let mut k = [0; MAX_DIMS];
+    k[..cand.len()].copy_from_slice(cand);
+    k
+}
+
+#[derive(Clone, Copy)]
+struct PreparedCell {
+    cell: BalanceCell,
+    state: CornerState,
+    weight: f64,
+    measured_ua: Degrees,
+    measured_lat: Gs,
+    v_min: MetersPerSec,
+    countersteer_s: f64,
+    p0_ua: Degrees,
+    p0_lat: Gs,
+    target: Option<CellTarget>,
+    axis_mask: u8,
+    guard_countersteer: bool,
+}
+
+struct SolveCtx {
+    base_idx: Candidate,
+    driven_mv: crate::setup::MechanicalSetup,
+    cells: Vec<PreparedCell>,
+    cornering: f64,
+    straight_weight: f64,
+    asked_axes_mask: u8,
+    base_excess_all: f64,
+    base_excess_axis: [f64; 3],
+    undrivable_steps: Vec<Option<i32>>,
+    tc_mask: u32,
+}
+
+#[derive(Clone, Copy)]
+struct FastEval {
+    band_excess: f64,
+    pace: f64,
+    time_saved: f64,
+    v_max_delta_kmh: Option<f64>,
+    clicks: i32,
+    failed_mask: u8,
+}
+
+impl FastEval {
+    #[inline]
+    fn score(self) -> f64 {
+        self.pace - EXCESS_WEIGHT * self.band_excess
+    }
+
+    #[inline]
+    fn better_than(self, other: Self) -> bool {
+        self.score() > other.score() + 1e-9
+    }
+}
+
 impl<M: MechanicalModel> Solver<'_, M> {
-    fn usable(&self) -> Vec<&CellStats> {
-        self.cells.iter().filter(|c| c.passes >= MIN_CELL_PASSES).collect()
-    }
-
-    fn state(c: &CellStats) -> CornerState {
-        CornerState::of_cell(c)
-    }
-
-    fn predict(&self, cand: &[i32]) -> Vec<CellPrediction> {
-        let base_setup = self.space.setup.mechanical_vector();
-        let cand_setup = self.space.mechanical(cand);
-        let usable = self.usable();
+    fn prepare(&self) -> SolveCtx {
+        let base_idx = self.space.base();
+        let driven_mv = self.space.driven_mechanical();
+        let usable: Vec<&CellStats> = self.cells.iter().filter(|c| c.passes >= MIN_CELL_PASSES).collect();
         let total: f64 = usable.iter().map(|c| c.time_s.raw()).sum::<f64>().max(1e-9);
-        usable
+        let corner_s: f64 = usable.iter().filter(|c| c.cell.phase != CornerPhase::Braking).map(|c| c.time_s.raw()).sum();
+        let cells: Vec<PreparedCell> = usable
             .into_iter()
             .map(|c| {
-                let p0 = self.model.evaluate(&base_setup, Self::state(c));
-                let p1 = self.model.evaluate(&cand_setup, Self::state(c));
-                CellPrediction {
+                let state = CornerState::of_cell(c);
+                let p0 = self.model.evaluate(&driven_mv, state);
+                let mut axis_mask = 0u8;
+                let mut slider_shift = 0.0;
+                for (k, &axis) in FeelAxis::ALL.iter().enumerate() {
+                    let w = axis.weight(c.cell);
+                    if w > 0.0 {
+                        axis_mask |= 1 << k;
+                        slider_shift += w * self.target.sliders.get(axis).raw();
+                    }
+                }
+                let asked_rotation = slider_shift < -1e-9;
+                PreparedCell {
                     cell: c.cell,
+                    state,
                     weight: c.time_s.raw() / total,
                     measured_ua: c.ua,
-                    predicted_ua: c.ua + (p1.understeer - p0.understeer),
                     measured_lat: c.a_lat_p95,
-                    predicted_lat: c.a_lat_p95 + (p1.max_lat_g - p0.max_lat_g),
                     v_min: c.v_min,
-                    target: self.target.get(c.cell).copied(),
                     countersteer_s: c.countersteer_s.raw(),
+                    p0_ua: p0.understeer,
+                    p0_lat: p0.max_lat_g,
+                    target: self.target.get(c.cell).copied(),
+                    axis_mask,
+                    guard_countersteer: self.toggles.countersteer_guard
+                        && c.countersteer_s.raw() > COUNTERSTEER_S_PER_PASS
+                        && !asked_rotation,
                 }
             })
-            .collect()
-    }
-
-    // `base`: the unmoved candidate's cells, which no cell may end further outside its band than.
-    fn evaluate(&self, cand: &[i32], base: Option<&[CellPrediction]>) -> Evaluated {
-        let cells = self.predict(cand);
-        let band_excess: f64 = cells.iter().filter_map(|p| Some(p.weight * p.target?.excess(p.predicted_ua))).sum();
-        let base_idx = self.space.base();
-        let clicks: i32 = cand.iter().zip(&base_idx).map(|(a, b)| (a - b).abs()).sum();
-        let cornering: f64 = cells.iter().filter(|p| p.cell.phase != CornerPhase::Braking).map(|p| p.weight).sum();
-        let base_mv = self.space.setup.mechanical_vector();
-        let cand_mv = self.space.mechanical(cand);
-        let drag_ratio = self.model.drag_ratio(&cand_mv, &base_mv);
-        let v_max_frac = drag_ratio.powf(-1.0 / 3.0) - 1.0;
+            .collect();
+        let cornering: f64 = cells.iter().filter(|p| p.cell.phase != CornerPhase::Braking).map(|p| p.weight).sum::<f64>().max(1e-9);
         let straight_weight = match (self.summary.straight_time_s, self.summary.flying_laps) {
             (Some(st), laps) if laps > 0 => {
-                let corner_s: f64 = self.usable().iter().filter(|c| c.cell.phase != CornerPhase::Braking).map(|c| c.time_s.raw()).sum();
                 let corner_per_lap = (corner_s / laps as f64).max(10.0);
                 (st / corner_per_lap).clamp(0.15, 2.5)
             }
             _ => 0.5,
         };
-        let straight_pace = straight_weight * STRAIGHT_V_EFF * v_max_frac;
-        let v_max_delta_kmh = self.summary.v_max_ms.map(|v| v * 3.6 * v_max_frac);
-        let time_saved = cells
-            .iter()
-            .filter(|p| p.cell.phase != CornerPhase::Braking && p.measured_lat.raw() > 0.0)
-            .map(|p| p.weight / cornering.max(1e-9) * 0.5 * ((p.predicted_lat - p.measured_lat) / p.measured_lat))
-            .sum::<f64>()
-            + straight_pace;
-        let pace = time_saved - move_cost(&base_idx, cand);
-
-        let mut failed = Vec::new();
-        // Weighted band excess over the cells `axis` covers (all cells for None).
-        let excess = |cells: &[CellPrediction], axis: Option<FeelAxis>| -> f64 {
-            cells
-                .iter()
-                .filter(|p| axis.is_none_or(|a| a.weight(p.cell) > 0.0))
-                .filter_map(|p| Some(p.weight * p.target?.excess(p.predicted_ua)))
-                .sum()
-        };
-        let asked = FeelAxis::ALL.into_iter().filter(|&a| self.target.sliders.get(a).raw().abs() > 1e-9).map(Some);
-        if base.is_some_and(|b| std::iter::once(None).chain(asked).any(|axis| excess(&cells, axis) > excess(b, axis) + 1e-9)) {
-            failed.push(Gate::Balance);
+        let mut asked_axes_mask = 0u8;
+        for (k, &axis) in FeelAxis::ALL.iter().enumerate() {
+            if self.target.sliders.get(axis).raw().abs() > 1e-9 {
+                asked_axes_mask |= 1 << k;
+            }
         }
-        if self.repeats_undrivable(cand) {
-            failed.push(Gate::Undrivable);
+        let undrivable_steps = match &self.flags.undrivable {
+            Some(bad) => self
+                .space
+                .dims
+                .iter()
+                .map(|d| {
+                    let keys = d.kind.keys();
+                    let mut sum = 0.0;
+                    for k in keys {
+                        sum += f64::from(bad.params.get(*k)?.value);
+                    }
+                    let bad_idx = (sum / keys.len() as f64).round() as i32;
+                    let step = bad_idx - d.base;
+                    (step != 0).then_some(step)
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        let mut tc_mask = 0u32;
+        for (i, d) in self.space.dims.iter().enumerate() {
+            if matches!(d.kind, DimKind::TcMap | DimKind::TcCut | DimKind::TcSlip) {
+                tc_mask |= 1 << i;
+            }
+        }
+        let mut ctx = SolveCtx {
+            base_idx,
+            driven_mv,
+            cells,
+            cornering,
+            straight_weight,
+            asked_axes_mask,
+            base_excess_all: 0.0,
+            base_excess_axis: [0.0; 3],
+            undrivable_steps,
+            tc_mask,
+        };
+        let (base_eval, base_axis) = self.eval_inner(&ctx, &ctx.base_idx, false);
+        ctx.base_excess_all = base_eval.band_excess;
+        ctx.base_excess_axis = base_axis;
+        ctx
+    }
+
+    #[inline]
+    fn eval_inner(&self, ctx: &SolveCtx, cand: &[i32], check_balance: bool) -> (FastEval, [f64; 3]) {
+        let cand_mv = self.space.mechanical(cand);
+        let mut band_excess = 0.0;
+        let mut axis_excess = [0.0; 3];
+        let mut corner_saved = 0.0;
+        let mut countersteer_failed = false;
+        let check_axes = ctx.asked_axes_mask != 0;
+
+        for c in &ctx.cells {
+            let p1 = self.model.evaluate(&cand_mv, c.state);
+            let predicted_ua = c.measured_ua + (p1.understeer - c.p0_ua);
+            let predicted_lat = c.measured_lat + (p1.max_lat_g - c.p0_lat);
+            if let Some(t) = c.target {
+                let wx = c.weight * t.excess(predicted_ua);
+                band_excess += wx;
+                if check_axes {
+                    for (k, acc) in axis_excess.iter_mut().enumerate() {
+                        if (c.axis_mask & (1 << k)) != 0 {
+                            *acc += wx;
+                        }
+                    }
+                }
+            }
+            if c.cell.phase != CornerPhase::Braking && c.measured_lat.raw() > 0.0 {
+                corner_saved += c.weight / ctx.cornering * 0.5 * ((predicted_lat - c.measured_lat) / c.measured_lat);
+            }
+            if c.guard_countersteer && predicted_ua < c.measured_ua - Degrees::new(COUNTERSTEER_MARGIN_DEG) {
+                countersteer_failed = true;
+            }
+        }
+
+        let drag_ratio = self.model.drag_ratio(&cand_mv, &ctx.driven_mv);
+        let v_max_frac = drag_ratio.powf(-1.0 / 3.0) - 1.0;
+        let straight_pace = ctx.straight_weight * STRAIGHT_V_EFF * v_max_frac;
+        let v_max_delta_kmh = self.summary.v_max_ms.map(|v| v * 3.6 * v_max_frac);
+        let time_saved = corner_saved + straight_pace;
+        let clicks: i32 = cand.iter().zip(&ctx.base_idx).map(|(a, b)| (a - b).abs()).sum();
+        let pace = time_saved - move_cost(&ctx.base_idx, cand);
+
+        let mut failed_mask = 0u8;
+        if check_balance {
+            let mut worse = band_excess > ctx.base_excess_all + 1e-9;
+            if !worse && check_axes {
+                for k in 0..3 {
+                    if (ctx.asked_axes_mask & (1 << k)) != 0 && axis_excess[k] > ctx.base_excess_axis[k] + 1e-9 {
+                        worse = true;
+                        break;
+                    }
+                }
+            }
+            if worse {
+                failed_mask |= GATE_BALANCE;
+            }
+        }
+        if !ctx.undrivable_steps.is_empty()
+            && self
+                .space
+                .dims
+                .iter()
+                .zip(cand)
+                .zip(&ctx.undrivable_steps)
+                .any(|((d, &v), step)| step.is_some_and(|s| (v - d.base) * s.signum() >= s.abs()))
+        {
+            failed_mask |= GATE_UNDRIVABLE;
         }
         if self.flags.kerbs_unstable
             && self.space.dims.iter().zip(cand).any(|(d, &v)| d.kind.is_roll_stiffness() && v > d.base)
         {
-            failed.push(Gate::KerbStiffening);
+            failed_mask |= GATE_KERB;
         }
-        if self.toggles.countersteer_guard
-            && cells.iter().any(|p| {
-                // Only an explicit driver feel-slider nudge toward rotation overrides
-                // the guard; a default fast-neutral target below measured_ua must not.
-                let slider_shift: f64 = FeelAxis::ALL.iter().map(|&a| a.weight(p.cell) * self.target.sliders.get(a).raw()).sum();
-                let asked_rotation = slider_shift < -1e-9;
-                p.countersteer_s > COUNTERSTEER_S_PER_PASS
-                    && !asked_rotation
-                    && p.predicted_ua < p.measured_ua - Degrees::new(COUNTERSTEER_MARGIN_DEG)
+        if countersteer_failed {
+            failed_mask |= GATE_COUNTERSTEER;
+        }
+
+        (FastEval { band_excess, pace, time_saved, v_max_delta_kmh, clicks, failed_mask }, axis_excess)
+    }
+
+    fn materialize(&self, ctx: &SolveCtx, cand: &[i32], check_balance: bool) -> Evaluated {
+        let (fast, _) = self.eval_inner(ctx, cand, check_balance);
+        let cand_mv = self.space.mechanical(cand);
+        let cells = ctx
+            .cells
+            .iter()
+            .map(|c| {
+                let p1 = self.model.evaluate(&cand_mv, c.state);
+                CellPrediction {
+                    cell: c.cell,
+                    weight: c.weight,
+                    measured_ua: c.measured_ua,
+                    predicted_ua: c.measured_ua + (p1.understeer - c.p0_ua),
+                    measured_lat: c.measured_lat,
+                    predicted_lat: c.measured_lat + (p1.max_lat_g - c.p0_lat),
+                    v_min: c.v_min,
+                    target: c.target,
+                    countersteer_s: c.countersteer_s,
+                }
             })
-        {
-            failed.push(Gate::Countersteer);
+            .collect();
+        let failed = GATES.into_iter().filter(|(bit, _)| (fast.failed_mask & bit) != 0).map(|(_, g)| g).collect();
+        Evaluated {
+            candidate: cand.to_vec(),
+            cells,
+            band_excess: fast.band_excess,
+            pace: fast.pace,
+            time_saved: fast.time_saved,
+            v_max_delta_kmh: fast.v_max_delta_kmh,
+            clicks: fast.clicks,
+            failed,
         }
-        Evaluated { candidate: cand.to_vec(), cells, band_excess, pace, time_saved, v_max_delta_kmh, clicks, failed }
     }
 
     /* Further pace just outside the band: a walk from the proposal over
        candidates that fail no gate but Balance, ranked by time saved less
        CHANGE_COST per click from the proposal (no DIM_COST: a hint shows how
        much pace sits outside the band, not a sparse proposal).  */
-    fn pace_hint(&self, from: &Evaluated, base: &Evaluated) -> Option<PaceHint> {
-        let clicks = |e: &Evaluated| -> i32 { from.candidate.iter().zip(&e.candidate).map(|(a, b)| (a - b).abs()).sum() };
-        let gain = |e: &Evaluated| e.time_saved - CHANGE_COST * f64::from(clicks(e));
-        let tc_unchanged = |c: &[i32]| {
-            self.space.dims.iter().enumerate().all(|(i, d)| {
-                !matches!(d.kind, DimKind::TcMap | DimKind::TcCut | DimKind::TcSlip) || c[i] == from.candidate[i]
-            })
+    fn pace_hint(&self, ctx: &SolveCtx, from_cand: &[i32], from_eval: FastEval) -> Option<PaceHint> {
+        let n = from_cand.len();
+        let gain = |e: FastEval, c: &[i32]| -> f64 {
+            let clicks: i32 = from_cand.iter().zip(c).map(|(a, b)| (a - b).abs()).sum();
+            e.time_saved - CHANGE_COST * f64::from(clicks)
         };
-        let mut seen: HashSet<Candidate> = HashSet::from([from.candidate.clone()]);
-        let mut current = from.clone();
+        let tc_unchanged = |c: &[i32]| {
+            ctx.tc_mask == 0
+                || (0..n).all(|i| (ctx.tc_mask & (1 << i)) == 0 || c[i] == from_cand[i])
+        };
+        let start_key = cand_key(from_cand);
+        let mut seen: HashSet<CandKey> = HashSet::from([start_key]);
+        let mut cur_key = start_key;
+        let mut cur_eval = from_eval;
+        let mut cur_gain = gain(from_eval, from_cand);
+
         for _ in 0..MAX_STEPS {
-            let best = self
-                .space
-                .neighbours(&current.candidate)
-                .into_iter()
-                .filter(|c| tc_unchanged(c) && seen.insert(c.clone()))
-                .map(|c| self.evaluate(&c, Some(&base.cells)))
-                .filter(|e| e.failed.iter().all(|g| *g == Gate::Balance))
-                .max_by(|a, b| gain(a).total_cmp(&gain(b)));
+            let mut best: Option<(CandKey, FastEval, f64)> = None;
+            self.space.for_each_neighbour(&cur_key[..n], |c| {
+                if !tc_unchanged(c) {
+                    return;
+                }
+                let key = cand_key(c);
+                if !seen.insert(key) {
+                    return;
+                }
+                let (e, _) = self.eval_inner(ctx, c, true);
+                if (e.failed_mask & !GATE_BALANCE) != 0 {
+                    return;
+                }
+                let g = gain(e, c);
+                if best.is_none_or(|(_, _, bg)| g.total_cmp(&bg) != std::cmp::Ordering::Less) {
+                    best = Some((key, e, g));
+                }
+            });
             match best {
-                Some(b) if gain(&b) > gain(&current) + 1e-9 => current = b,
+                Some((key, e, g)) if g > cur_gain + 1e-9 => {
+                    cur_key = key;
+                    cur_eval = e;
+                    cur_gain = g;
+                }
                 _ => break,
             }
         }
-        let extra_time = current.time_saved - from.time_saved;
-        (current.failed == [Gate::Balance] && extra_time > HINT_MIN).then(|| PaceHint {
-            changes: self.changes(&from.candidate, &current.candidate),
-            extra_time,
-            leaves_band: current
-                .cells
-                .iter()
-                .filter_map(|p| {
-                    let t = p.target?;
-                    (t.excess(p.predicted_ua) > 0.0).then(|| (p.cell, p.predicted_ua - t.centre))
-                })
-                .collect(),
+        let extra_time = cur_eval.time_saved - from_eval.time_saved;
+        (cur_eval.failed_mask == GATE_BALANCE && extra_time > HINT_MIN).then(|| {
+            let final_cand = &cur_key[..n];
+            let current = self.materialize(ctx, final_cand, true);
+            PaceHint {
+                changes: self.changes_with(ctx, from_cand, final_cand),
+                extra_time,
+                leaves_band: current
+                    .cells
+                    .iter()
+                    .filter_map(|p| {
+                        let t = p.target?;
+                        (t.excess(p.predicted_ua) > 0.0).then(|| (p.cell, p.predicted_ua - t.centre))
+                    })
+                    .collect(),
+            }
         })
     }
 
-    fn repeats_undrivable(&self, cand: &[i32]) -> bool {
-        let Some(bad) = &self.flags.undrivable else { return false };
-        self.space.dims.iter().zip(cand).any(|(d, &v)| {
-            let keys = d.kind.keys();
-            let Some(vals) = keys.iter().map(|k| bad.params.get(*k).map(|p| f64::from(p.value))).collect::<Option<Vec<_>>>()
-            else {
-                return false;
-            };
-            let bad_idx = (vals.iter().sum::<f64>() / vals.len() as f64).round() as i32;
-            let step = bad_idx - d.base;
-            step != 0 && (v - d.base) * step.signum() >= step.abs()
-        })
-    }
-
-    #[inline]
-    fn score(e: &Evaluated) -> f64 {
-        e.pace - EXCESS_WEIGHT * e.band_excess
-    }
-
-    fn better(a: &Evaluated, b: &Evaluated) -> bool {
-        Self::score(a) > Self::score(b) + 1e-9
-    }
-
-    fn changes(&self, from: &[i32], to: &[i32]) -> Vec<Change> {
+    fn changes_with(&self, ctx: &SolveCtx, from: &[i32], to: &[i32]) -> Vec<Change> {
+        let mut alone = from.to_vec();
         self.space
             .dims
             .iter()
             .enumerate()
             .filter(|(i, _)| from[*i] != to[*i])
             .map(|(i, d)| {
-                let mut alone = from.to_vec();
                 alone[i] = to[i];
-                let strongest = self
-                    .predict(&alone)
-                    .into_iter()
-                    .map(|p| (p.cell, p.predicted_ua - p.measured_ua, p.predicted_lat - p.measured_lat))
+                let mv = self.space.mechanical(&alone);
+                let strongest = ctx
+                    .cells
+                    .iter()
+                    .map(|c| {
+                        let p1 = self.model.evaluate(&mv, c.state);
+                        let dua = (c.measured_ua + (p1.understeer - c.p0_ua)) - c.measured_ua;
+                        let dlat = (c.measured_lat + (p1.max_lat_g - c.p0_lat)) - c.measured_lat;
+                        (c.cell, dua, dlat)
+                    })
                     .max_by(|a, b| a.1.raw().abs().total_cmp(&b.1.raw().abs()));
+                alone[i] = from[i];
                 Change { kind: d.kind, from: from[i], to: to[i], strongest }
             })
             .collect()
     }
 
     pub fn solve(&self) -> Solution {
-        let base_idx = self.space.base();
-        let base = self.evaluate(&base_idx, None);
-        let mut seen: HashSet<Candidate> = HashSet::from([base_idx.clone()]);
-        let mut all: Vec<Evaluated> = Vec::new();
-        let mut current = base.clone();
+        self.solve_with_hint(true)
+    }
+
+    pub fn solve_with_hint(&self, compute_hint: bool) -> Solution {
+        let ctx = self.prepare();
+        let n = ctx.base_idx.len();
+        let base_key = cand_key(&ctx.base_idx);
+        let (base_eval, _) = self.eval_inner(&ctx, &ctx.base_idx, false);
+        let mut seen: HashSet<CandKey> = HashSet::from([base_key]);
+        let mut cur_key = base_key;
+        let mut cur_eval = base_eval;
+        let mut candidates = 0usize;
+        let mut any_passed = false;
+        let mut rej_counts = [0usize; 4];
+
         for _ in 0..MAX_STEPS {
-            let step: Vec<Evaluated> = self
-                .space
-                .neighbours(&current.candidate)
-                .into_iter()
-                .filter(|c| seen.insert(c.clone()))
-                .map(|c| self.evaluate(&c, Some(&base.cells)))
-                .collect();
-            let best = step
-                .iter()
-                .filter(|e| e.failed.is_empty())
-                .fold(None::<&Evaluated>, |acc, e| match acc {
-                    Some(a) if !Self::better(e, a) => Some(a),
-                    _ => Some(e),
-                })
-                .cloned();
-            all.extend(step);
+            let mut best: Option<(CandKey, FastEval)> = None;
+            self.space.for_each_neighbour(&cur_key[..n], |c| {
+                let key = cand_key(c);
+                if !seen.insert(key) {
+                    return;
+                }
+                let (e, _) = self.eval_inner(&ctx, c, true);
+                candidates += 1;
+                if e.failed_mask == 0 {
+                    any_passed = true;
+                    if best.is_none_or(|(_, b)| e.better_than(b)) {
+                        best = Some((key, e));
+                    }
+                } else {
+                    for (idx, (bit, _)) in GATES.iter().enumerate() {
+                        if (e.failed_mask & bit) != 0 {
+                            rej_counts[idx] += 1;
+                        }
+                    }
+                }
+            });
             match best {
-                Some(b) if Self::better(&b, &current) => current = b,
+                Some((key, e)) if e.better_than(cur_eval) => {
+                    cur_key = key;
+                    cur_eval = e;
+                }
                 _ => break,
             }
         }
 
         let mut rejected: BTreeMap<Gate, usize> = BTreeMap::new();
-        for g in all.iter().flat_map(|e| e.failed.iter()) {
-            *rejected.entry(*g).or_default() += 1;
+        for (idx, (_, gate)) in GATES.into_iter().enumerate() {
+            if rej_counts[idx] > 0 {
+                rejected.insert(gate, rej_counts[idx]);
+            }
         }
-        let outcome = if current.candidate != base_idx {
+        let chosen_cand = &cur_key[..n];
+        let changed = chosen_cand != ctx.base_idx.as_slice();
+        let outcome = if changed {
             Outcome::Changed
-        } else if !all.is_empty() && all.iter().all(|e| !e.failed.is_empty()) {
+        } else if candidates > 0 && !any_passed {
             Outcome::AllRejected
         } else {
             Outcome::AlreadyBest
         };
-        let hint = self.pace_hint(&current, &base);
-        Solution {
-            outcome,
-            changes: self.changes(&base_idx, &current.candidate),
-            candidates: all.len(),
-            rejected,
-            hint,
-            base,
-            chosen: current,
-        }
+        let hint = if compute_hint { self.pace_hint(&ctx, chosen_cand, cur_eval) } else { None };
+        let changes = self.changes_with(&ctx, &ctx.base_idx, chosen_cand);
+        let base = self.materialize(&ctx, &ctx.base_idx, false);
+        let chosen = if changed { self.materialize(&ctx, chosen_cand, true) } else { base.clone() };
+        Solution { outcome, changes, candidates, rejected, hint, base, chosen }
     }
 }

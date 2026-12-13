@@ -6,7 +6,7 @@ import {$, el, sv, clamp, fx, signed, api, t, S, C, heading, menu, seg, showErro
 import {CARS, family, drawSide, drawTop} from "./cars.js";
 
 let proposalTimer = null, proposalRunning = false, proposalAgain = false;
-export const scheduleProposal = () => { clearTimeout(proposalTimer); proposalTimer = setTimeout(loadProposal, 400); };
+export const scheduleProposal = () => { clearTimeout(proposalTimer); proposalTimer = setTimeout(loadProposal, 120); };
 
 export async function loadProposal() {
  clearTimeout(proposalTimer);

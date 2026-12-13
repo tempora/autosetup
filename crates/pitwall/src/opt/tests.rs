@@ -730,6 +730,23 @@ fn countersteer_guard_keeps_rotation_out_of_cells_that_already_slid() {
     assert!(exit_asked < exit_on - 0.01, "explicit Looser slider was blocked by guard: {exit_on:.3} -> {exit_asked:.3}");
 }
 
+#[test]
+fn fast_space_mechanical_matches_full_apply_with_fixed_rules() {
+    let case = Case::new();
+    let locks = BTreeSet::from(["VM_REAR_WING".to_string()]);
+    let space = crate::opt::space::Space::new(&case.setup, case.class, &locks).with_fixed(vec![("VM_REAR_WING".to_string(), 2)]);
+    let mut moved = space.base();
+    for (i, d) in space.dims.iter().enumerate() {
+        let step = if i % 2 == 0 { 1 } else { -1 };
+        moved[i] = d.clamp(d.base + step);
+    }
+    assert_eq!(space.mechanical(&space.base()), space.apply(&space.base()).mechanical_vector());
+    assert_eq!(space.mechanical(&moved), space.apply(&moved).mechanical_vector());
+    for n in space.neighbours(&moved).iter().take(64) {
+        assert_eq!(space.mechanical(n), space.apply(n).mechanical_vector());
+    }
+}
+
 #[cfg(feature = "duckdb-native")]
 mod release_gate {
     use std::collections::BTreeMap;

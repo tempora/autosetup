@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use pitwall::chassis::CarClass;
 use pitwall::lmu::builds::format_recording_time;
-use pitwall::lmu::scales::{model_of, CarScales};
+use pitwall::lmu::scales::model_of;
 use pitwall::lmu::svm::{best_match, next_free_name, SvmFile};
 use pitwall::lmu::templates::{car_name, feel_text, lap_text, render, short_track, short_tracks, FINAL_NAME, NOTES, WORK_NAME};
 use pitwall::lmu::writer::{revision_name, slot_name, write_proposal, write_proposal_named, write_proposal_replace, WriteError, MIN_TEMPLATE_SCORE};
@@ -18,9 +18,8 @@ use pitwall::opt::pack::Trim;
 use pitwall::opt::solve::Toggles;
 use pitwall::opt::target::{FeelAxis, Sliders, RANGE_STEPS};
 use pitwall::screens::driver::profile;
-use pitwall::screens::history::{facts, lap_rows, session_stints, sessions, Session};
-use pitwall::screens::setup::{histograms, pack, proposal, ChangeRow, KerbFilter, ProposalPayload};
-use pitwall::setup::CarSetup;
+use pitwall::screens::history::{lap_rows, session_stints};
+use pitwall::screens::setup::{histograms, pack_with, proposal_with, target_view, ChangeRow, KerbFilter, ProposalPayload};
 use pitwall::screens::trackmap::track_map;
 use pitwall::store::{PruneCandidate, Rating, SetupRole, Store, StoredStint};
 use pitwall::units::Degrees;
@@ -88,17 +87,14 @@ pub fn call(app: &Arc<App>, path: &str, body: Option<Value>) -> Reply {
                                           "update": *app.updates.state()})),
         ("/api/live", None) => to_json(open_session(app)?),
         ("/api/sessions", None) => {
-            let store = app.store();
-            let liveries = store.liveries().map_err(err)?;
-            let mut all = sessions(&store.usable_stints().map_err(err)?);
-            for s in &mut all {
-                s.model = liveries.get(&s.livery).map(|v| v.name.clone());
-            }
-            Ok(json!({"sessions": all, "vehicles": store.vehicles().map_err(err)?}))
+            let snap = app.session_snapshot().map_err(err)?;
+            let vehicles = app.store().vehicles().map_err(err)?;
+            Ok(json!({"sessions": snap.sessions, "vehicles": vehicles}))
         }
         ("/api/stints", None) => to_json(session_stints(&app.store(), q.need("session")?).map_err(err)?.ok_or("no such session")?),
         ("/api/welcome", None) => {
-            let f = facts(&app.store().usable_stints().map_err(err)?);
+            let snap = app.session_snapshot().map_err(err)?;
+            let f = &snap.facts;
             Ok(json!({"fact": (!f.is_empty()).then(|| f[(unix_now() as usize) % f.len()].clone())}))
         }
         ("/api/trackmap", None) => {
@@ -111,13 +107,15 @@ pub fn call(app: &Arc<App>, path: &str, body: Option<Value>) -> Reply {
         }
         ("/api/lap", None) => lap(app, q.need("stint")?, q.need("seq")?),
         ("/api/proposal", None) => {
-            let (saved, stint) = (app.saved_setups(), q.need("stint")?);
+            let ((stamp, saved), stint) = (app.saved_setups_stamped(), q.need("stint")?);
             let store = app.store();
-            let p = proposal(&store, &saved, stint, Toggles::default()).map_err(err)?.ok_or("no proposal for this stint")?;
+            let p = proposal_with(&store, stint, Toggles::default(), |sig| app.scales_of(&store, sig, &saved, stamp))
+                .map_err(err)?
+                .ok_or("no proposal for this stint")?;
             let mut out = to_json(&p)?;
             // What writing would produce: the file name and garage notes, or why it cannot.
             if !p.changes.is_empty() {
-                let d = draft(&store, &saved, &p, stint)?;
+                let d = draft(&store, &saved, &p)?;
                 match &d.file {
                     Ok(f) => out["target"] = json!({"file": f.file_name().map(|n| n.to_string_lossy().into_owned()), "notes": d.notes}),
                     Err(why) => out["error"] = json!(why),
@@ -141,13 +139,12 @@ pub fn call(app: &Arc<App>, path: &str, body: Option<Value>) -> Reply {
         ("/api/feedback", Some(b)) => feedback(app, field(&b, "stint")?, &field::<String>(&b, "axis")?, field(&b, "value")?),
         ("/api/lock", Some(b)) => {
             let stint: i64 = field(&b, "stint")?;
-            {
-                let store = app.store();
-                let base = store.plan_for(&file_of(&store, stint)?, Toggles::default()).map_err(err)?.ok_or("no proposal for this stint")?.base;
-                store.lock_fingerprint(&base).map_err(err)?;
-                store.set_sliders(&base.file_name, Sliders::default()).map_err(err)?;
-            }
-            target(app, stint)
+            let store = app.store();
+            let (base, _) = store.resolve_base(&file_of(&store, stint)?).map_err(err)?.ok_or("no proposal for this stint")?;
+            store.lock_fingerprint(&base).map_err(err)?;
+            store.set_sliders(&base.file_name, Sliders::default()).map_err(err)?;
+            let tg = target_view(&store, stint).map_err(err)?.ok_or("no proposal for this stint")?;
+            Ok(json!({"target": tg}))
         }
         ("/api/forget", Some(b)) => Ok(json!({"forgotten": app.store().forget_fingerprint(&field::<String>(&b, "car_key")?).map_err(err)?})),
         ("/api/rating", Some(b)) => rating(app, &b),
@@ -227,7 +224,7 @@ pub fn call(app: &Arc<App>, path: &str, body: Option<Value>) -> Reply {
         ("/api/locks", Some(b)) => {
             let (stint, keys, locked): (i64, Vec<String>, bool) = (field(&b, "stint")?, field(&b, "keys")?, b.get("locked").and_then(Value::as_bool).unwrap_or(true));
             let store = app.store();
-            let base = store.plan_for(&file_of(&store, stint)?, Toggles::default()).map_err(err)?.ok_or("no proposal for this stint")?.base;
+            let (base, _) = store.resolve_base(&file_of(&store, stint)?).map_err(err)?.ok_or("no proposal for this stint")?;
             for k in &keys {
                 store.set_lock(&base.signature, &base.meta.layout, k, locked).map_err(err)?;
             }
@@ -248,14 +245,15 @@ fn open_session(app: &App) -> Reply {
     let Some(car) = live.car.filter(|_| live.state == "live") else {
         return Ok(json!({"state": live.state, "vehicle": null, "track": null, "session": null, "context": null}));
     };
-    let all = app.store().usable_stints().map_err(err)?;
-    let found: Option<Session> = sessions(&all)
-        .into_iter()
+    let snap = app.session_snapshot().map_err(err)?;
+    let found = snap
+        .sessions
+        .iter()
         .find(|s| Some(&s.car_name) == car.vehicle.as_ref() && car.track.as_ref().is_some_and(|t| *t == s.track || *t == s.layout));
     Ok(json!({
         "state": "live", "vehicle": car.vehicle, "track": car.track, "session_name": car.session,
         "in_garage": car.in_garage, "laps_completed": car.laps_completed, "best_lap": car.best_lap,
-        "session": found.as_ref().map(|s| s.id), "context": found.map(|s| s.context),
+        "session": found.map(|s| s.id), "context": found.map(|s| s.context.as_str()),
     }))
 }
 
@@ -267,12 +265,6 @@ fn lap(app: &App, stint: i64, seq: usize) -> Reply {
               "setup_name": null, "metrics": {}, "trace": *trace}))
 }
 
-fn target(app: &App, stint: i64) -> Reply {
-    let saved = app.saved_setups();
-    let p = proposal(&app.store(), &saved, stint, Toggles::default()).map_err(err)?.ok_or("no proposal for this stint")?;
-    Ok(json!({"target": p.plan.target}))
-}
-
 fn feedback(app: &App, stint: i64, axis: &str, value: f64) -> Reply {
     let axis = match axis {
         "front" => FeelAxis::Front,
@@ -280,14 +272,13 @@ fn feedback(app: &App, stint: i64, axis: &str, value: f64) -> Reply {
         "fast" => FeelAxis::Fast,
         other => return Err(format!("bad request: axis {other}")),
     };
-    {
-        let store = app.store();
-        let s = store.stint_by_id(stint).map_err(err)?.ok_or("no such stint")?;
-        let span = CarClass::parse(&s.meta.car_class).feel_step().raw() * RANGE_STEPS;
-        let now: Sliders = store.effective_sliders(&s).map_err(err)?;
-        store.set_sliders(&s.file_name, now.with(axis, Degrees::new(value.clamp(-span, span)))).map_err(err)?;
-    }
-    target(app, stint)
+    let store = app.store();
+    let s = store.stint_by_id(stint).map_err(err)?.ok_or("no such stint")?;
+    let span = CarClass::parse(&s.meta.car_class).feel_step().raw() * RANGE_STEPS;
+    let now: Sliders = store.effective_sliders(&s).map_err(err)?;
+    store.set_sliders(&s.file_name, now.with(axis, Degrees::new(value.clamp(-span, span)))).map_err(err)?;
+    let tg = target_view(&store, stint).map_err(err)?.ok_or("no proposal for this stint")?;
+    Ok(json!({"target": tg}))
 }
 
 fn rating(app: &App, b: &Value) -> Reply {
@@ -348,22 +339,22 @@ fn folders(app: &App) -> Vec<(&'static str, Option<std::path::PathBuf>)> {
 }
 
 fn settings(app: &App) -> Reply {
+    let snap = app.session_snapshot().map_err(err)?;
     let store = app.store();
     let units: Units = store.setting("units").map_err(err)?.unwrap_or_default();
     let templates: HashMap<String, String> = store.setting("templates").map_err(err)?.unwrap_or_default();
-    let stints = store.usable_stints().map_err(err)?;
-    let class_of = |sig: &str| stints.iter().find(|s| s.signature == sig).map(|s| s.meta.car_class.clone());
-    let mut classes: Vec<(i64, String)> = Vec::new();
-    for s in stints.iter().rev().filter(|s| s.usable().is_some_and(|m| m.laps.iter().any(|l| l.is_flying()))) {
-        if !classes.iter().any(|(_, c)| *c == s.meta.car_class) {
-            classes.push((s.id, s.meta.car_class.clone()));
+    let sig_classes = store.signature_classes().map_err(err)?;
+    let mut classes: Vec<&str> = Vec::new();
+    for s in snap.sessions.iter().filter(|s| s.laps > 0) {
+        if !classes.contains(&s.car_class.as_str()) {
+            classes.push(&s.car_class);
         }
     }
     let fps: Vec<Value> = store
         .active_fingerprints()
         .map_err(err)?
         .into_iter()
-        .map(|f| json!({"car_key": f.signature, "car_name": f.car_name, "car_class": class_of(&f.signature), "layout": f.layout,
+        .map(|f| json!({"car_key": f.signature, "car_name": f.car_name, "car_class": sig_classes.get(&f.signature), "layout": f.layout,
                         "created_at": format_recording_time(f.locked_at)}))
         .collect();
     let cleanup_working: bool = store.setting("cleanup_working").map_err(err)?.unwrap_or(true);
@@ -375,7 +366,7 @@ fn settings(app: &App) -> Reply {
         "unit_choices": {"speed": SPEEDS, "temp": TEMPS, "pressure": PRESSURES},
         "short_tracks": short_tracks().collect::<HashMap<_, _>>(),
         "folders": folders(app).into_iter().map(|(k, p)| json!({"which": k, "path": p})).collect::<Vec<_>>(),
-        "classes": classes.into_iter().map(|(_, c)| json!({"car_class": c})).collect::<Vec<_>>(),
+        "classes": classes.into_iter().map(|c| json!({"car_class": c})).collect::<Vec<_>>(),
         "fingerprints": fps,
         "recomputing": st.recomputing,
         "recomputed": st.recomputed,
@@ -394,23 +385,20 @@ fn livery(app: &App, livery: &str, folder: &str) -> Reply {
     let changed = store.note_liveries(&HashMap::from([(livery.to_string(), vehicle)])).map_err(err)?;
     if changed > 0 {
         app.relabelled.store(true, std::sync::atomic::Ordering::Relaxed);
+        app.bump_data_gen();
     }
     Ok(json!({"changed": changed}))
 }
 
 fn about(app: &App) -> Reply {
-    let stints = app.store().usable_stints().map_err(err)?;
+    let snap = app.session_snapshot().map_err(err)?;
     let recordings = app.store().imported().map_err(err)?.len();
-    let laps: usize = stints.iter().filter_map(|s| s.usable()).map(|m| m.laps.iter().filter(|l| l.complete).count()).sum();
     Ok(json!({"version": env!("CARGO_PKG_VERSION"), "build": app.build, "metrics_version": METRICS_VERSION,
-              "database": app.db_path, "recordings": recordings, "laps": laps}))
+              "database": app.db_path, "recordings": recordings, "laps": snap.complete_laps}))
 }
 
-// A proposal ready to write: the setup, its labels, the file it would get and its notes.
+// A proposal ready to write: its template fields, notes, and destination file.
 struct Draft {
-    base: StoredStint,
-    proposed: CarSetup,
-    scales: CarScales,
     name: String,
     file_fields: HashMap<&'static str, String>,
     notes: String,
@@ -431,13 +419,8 @@ fn reusable_slot(store: &Store, base: &StoredStint, folder: Option<&PathBuf>) ->
         .map(|c| (c.id, c.path)))
 }
 
-fn draft(store: &Store, saved: &[SvmFile], p: &ProposalPayload, stint: i64) -> Result<Draft, String> {
-    let planned = store.plan_for(&file_of(store, stint)?, Toggles::default()).map_err(err)?.ok_or("no proposal for this stint")?;
-    let base = planned.base;
-    let proposed = planned.proposal.setup_from(&base.meta.setup);
-    let setups: Vec<_> = store.usable_stints().map_err(err)?.into_iter().filter(|s| s.signature == base.signature).collect();
-    let scales = CarScales::collect(setups.iter().map(|s| &s.meta.setup), saved);
-    let naming = Naming::of(store, saved, &base)?;
+fn draft(store: &Store, saved: &[SvmFile], p: &ProposalPayload) -> Result<Draft, String> {
+    let naming = Naming::of(store, saved, &p.base)?;
     let tg = &p.plan.target;
     let changes = changes_text(&p.changes);
     let feel = feel_text(tg.front, tg.rear, tg.fast);
@@ -446,13 +429,13 @@ fn draft(store: &Store, saved: &[SvmFile], p: &ProposalPayload, stint: i64) -> R
     let name = templates.get("name").map_or(WORK_NAME, String::as_str).to_string();
     let notes = render(templates.get("notes").map_or(NOTES, String::as_str), &naming.fields(false, &feel, &changes, ""));
     let file_fields = naming.fields(true, &feel, &changes, "");
-    let replace = if single_slot { reusable_slot(store, &base, naming.folder.as_ref())? } else { None };
+    let replace = if single_slot { reusable_slot(store, &p.base, naming.folder.as_ref())? } else { None };
     let file = match (&replace, single_slot) {
         (Some((_, path)), true) => Ok(path.clone()),
         (None, true) => naming.file_slot(&name, &file_fields),
         _ => naming.file(&name, &file_fields),
     };
-    Ok(Draft { base, proposed, scales, name, file_fields, notes, single_slot, replace, file })
+    Ok(Draft { name, file_fields, notes, single_slot, replace, file })
 }
 
 // "Rear wing 5 → 3: less; …" for the {changes} field.
@@ -490,9 +473,11 @@ fn working_cleanup(app: &App, prune: &[i64], force: &[i64]) -> Reply {
 /* The Finalize dialog for `stint`: each trim's changes and file name, and
    the working setups of its car and layout that cleanup may delete.  */
 fn pack_view(app: &App, stint: i64) -> Reply {
-    let saved = app.saved_setups();
+    let (stamp, saved) = app.saved_setups_stamped();
     let store = app.store();
-    let p = pack(&store, &saved, stint).map_err(err)?.ok_or("no such stint")?;
+    let p = pack_with(&store, stint, |sig| app.scales_of(&store, sig, &saved, stamp))
+        .map_err(err)?
+        .ok_or("no such stint")?;
     let naming = Naming::of(&store, &saved, &p.base)?;
     let templates: HashMap<String, String> = store.setting("templates").map_err(err)?.unwrap_or_default();
     let cleanup_working: bool = store.setting("cleanup_working").map_err(err)?.unwrap_or(true);
@@ -513,9 +498,11 @@ fn pack_view(app: &App, stint: i64) -> Reply {
 /* Writes the chosen trims as final setups next to the car's saved setup,
    then deletes the chosen working setups (pitwall::store::Store::prune).  */
 fn pack_write(app: &App, stint: i64, trims: &[Trim], prune: &[i64], force: &[i64], lock_fingerprint: bool) -> Reply {
-    let saved = app.saved_setups();
+    let (stamp, saved) = app.saved_setups_stamped();
     let store = app.store();
-    let p = pack(&store, &saved, stint).map_err(err)?.ok_or("no such stint")?;
+    let p = pack_with(&store, stint, |sig| app.scales_of(&store, sig, &saved, stamp))
+        .map_err(err)?
+        .ok_or("no such stint")?;
     let naming = Naming::of(&store, &saved, &p.base)?;
     let templates: HashMap<String, String> = store.setting("templates").map_err(err)?.unwrap_or_default();
     let name = templates.get("final").map_or(FINAL_NAME, String::as_str);
@@ -553,13 +540,13 @@ struct Naming {
 impl Naming {
     fn of(store: &Store, saved: &[SvmFile], base: &StoredStint) -> Result<Self, String> {
         let template = best_match(&base.meta.setup, saved, MIN_TEMPLATE_SCORE).map(|(_, f)| f);
-        let same_place = store.stints_of(&base.signature, &base.meta.layout).map_err(err)?;
+        let same_place = store.stint_ids_of(&base.signature, &base.meta.layout).map_err(err)?;
         Ok(Self {
             track: short_track(&base.meta.track).to_string(),
             car: template.and_then(|f| model_of(&f.vehicle_class())).as_deref().map(car_name).unwrap_or_default(),
             class: base.meta.car_class.clone(),
             stamp: format_recording_time(unix_now() as i64),
-            stint: same_place.iter().position(|s| s.id == base.id).map_or_else(String::new, |i| (i + 1).to_string()),
+            stint: same_place.iter().position(|&id| id == base.id).map_or_else(String::new, |i| (i + 1).to_string()),
             best: base.usable().and_then(|m| lap_rows(m).into_iter().filter(|l| l.complete && !l.in_pits).map(|l| l.time).min_by(f64::total_cmp)),
             build: store.builds().map_err(err)?.current().map(|b| b.id.clone()).unwrap_or_default(),
             folder: template.and_then(|f| f.path.as_ref()).and_then(|p| p.parent()).map(PathBuf::from),
@@ -597,31 +584,33 @@ impl Naming {
 /* Writes the proposal shown for `stint` next to its car's saved setup,
    unless it changed since (its signature differs) or has no changes.  */
 fn write(app: &App, stint: i64, signature: &str) -> Reply {
-    let saved = app.saved_setups();
+    let (stamp, saved) = app.saved_setups_stamped();
     let store = app.store();
-    let p = proposal(&store, &saved, stint, Toggles::default()).map_err(err)?.ok_or("no proposal for this stint")?;
+    let p = proposal_with(&store, stint, Toggles::default(), |sig| app.scales_of(&store, sig, &saved, stamp))
+        .map_err(err)?
+        .ok_or("no proposal for this stint")?;
     if p.signature != signature {
         return Err("The proposal changed since it was shown; check it and write again.".into());
     }
     if p.changes.is_empty() {
         return Err("Nothing to change".into());
     }
-    let d = draft(&store, &saved, &p, stint)?;
+    let d = draft(&store, &saved, &p)?;
     d.file.as_ref().map_err(String::clone)?;
     let written = match (&d.replace, d.single_slot) {
         (Some((old_id, target)), true) => {
-            let w = write_proposal_replace(&saved, &d.base.meta.setup, &d.proposed, &d.scales, target, &d.notes).map_err(err)?;
-            store.replace_working(*old_id, &d.base, &w, &d.proposed).map_err(err)?;
+            let w = write_proposal_replace(&saved, &p.base.meta.setup, &p.proposed, &p.scales, target, &d.notes).map_err(err)?;
+            store.replace_working(*old_id, &p.base, &w, &p.proposed).map_err(err)?;
             w
         }
         (None, true) => {
-            let w = write_proposal_named(&saved, &d.base.meta.setup, &d.proposed, &d.scales, |n| slot_name(&d.name, &d.file_fields, n), &d.notes).map_err(err)?;
-            store.record_written(&d.base, &w, &d.proposed, SetupRole::Working, None).map_err(err)?;
+            let w = write_proposal_named(&saved, &p.base.meta.setup, &p.proposed, &p.scales, |n| slot_name(&d.name, &d.file_fields, n), &d.notes).map_err(err)?;
+            store.record_written(&p.base, &w, &p.proposed, SetupRole::Working, None).map_err(err)?;
             w
         }
         _ => {
-            let w = write_proposal(&saved, &d.base.meta.setup, &d.proposed, &d.scales, &d.name, &d.file_fields, &d.notes).map_err(err)?;
-            store.record_written(&d.base, &w, &d.proposed, SetupRole::Working, None).map_err(err)?;
+            let w = write_proposal(&saved, &p.base.meta.setup, &p.proposed, &p.scales, &d.name, &d.file_fields, &d.notes).map_err(err)?;
+            store.record_written(&p.base, &w, &p.proposed, SetupRole::Working, None).map_err(err)?;
             w
         }
     };

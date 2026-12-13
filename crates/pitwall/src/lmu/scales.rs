@@ -99,24 +99,24 @@ impl CarScales {
         let same_car: Vec<&SvmFile> =
             saved.iter().filter(|f| setups.iter().any(|s| match_score(s, f) >= SAME_CAR_SCORE)).collect();
         for (k, i, label) in same_car.iter().flat_map(|f| labelled(f)) {
-            if let Some(seen) = points.get_mut(&k) {
-                seen.entry(i).or_insert(label);
+            if let Some(seen) = points.get_mut(k) {
+                seen.entry(i).or_insert_with(|| label.to_string());
             }
         }
         let models: BTreeSet<String> = same_car.iter().filter_map(|f| model_of(&f.vehicle_class())).collect();
-        let mut other: HashMap<String, BTreeMap<i32, BTreeSet<String>>> = HashMap::new();
+        let mut other: HashMap<&str, BTreeMap<i32, BTreeSet<&str>>> = HashMap::new();
         for f in saved.iter().filter(|f| model_of(&f.vehicle_class()).is_some_and(|m| models.contains(&m))) {
-            for (k, i, label) in labelled(f).filter(|(k, ..)| points.contains_key(k)) {
+            for (k, i, label) in labelled(f).filter(|(k, ..)| points.contains_key(*k)) {
                 other.entry(k).or_default().entry(i).or_default().insert(label);
             }
         }
         for (k, seen) in other {
-            let mine = points.get_mut(&k).expect("filtered to known keys");
+            let mine = points.get_mut(k).expect("filtered to known keys");
             let consistent = seen.values().all(|ls| ls.len() == 1);
             let shared: Vec<i32> = seen.keys().copied().filter(|i| mine.contains_key(i)).collect();
-            if consistent && !shared.is_empty() && shared.iter().all(|i| seen[i].contains(&mine[i])) {
+            if consistent && !shared.is_empty() && shared.iter().all(|i| seen[i].contains(mine[i].as_str())) {
                 for (i, ls) in seen {
-                    mine.entry(i).or_insert_with(|| ls.into_iter().next().expect("one label"));
+                    mine.entry(i).or_insert_with(|| ls.into_iter().next().expect("one label").to_string());
                 }
             }
         }
@@ -137,8 +137,11 @@ impl CarScales {
     }
 }
 
-fn labelled(f: &SvmFile) -> impl Iterator<Item = (String, i32, String)> + '_ {
-    f.vm_values().into_iter().filter_map(|(k, (i, l))| Some((k, i, l?.trim().to_string()))).filter(|(_, _, l)| !l.is_empty())
+fn labelled(f: &SvmFile) -> impl Iterator<Item = (&str, i32, &str)> {
+    f.vm_values().iter().filter_map(|(k, (i, l))| {
+        let label = l.as_deref()?.trim();
+        (!label.is_empty()).then_some((k.as_str(), *i, label))
+    })
 }
 
 /* Car model word of a VehicleClassSetting: 'ELMS2026 LMP2_ELMS Oreca_07' →

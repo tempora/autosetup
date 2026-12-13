@@ -9,13 +9,15 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use pitwall::lmu::builds::installed_build;
 use pitwall::lmu::paths::{game_running, LmuPaths};
+use pitwall::lmu::scales::CarScales;
 use pitwall::lmu::svm::{read_settings, SvmFile};
+use pitwall::screens::history::{facts_from_laps, sessions_from_laps, Session};
 use pitwall::screens::trackmap::{lap_trace, track_map, LapTrace};
 use pitwall::store::watch::{list, Watcher};
 use pitwall::store::{analyse_file, Store, StoreError};
@@ -43,9 +45,18 @@ pub struct Status {
 }
 
 // Saved setups with the (count, newest change) of their folders when read.
-type SavedCache = Option<((usize, SystemTime), Arc<Vec<SvmFile>>)>;
+pub type SavedStamp = (usize, SystemTime);
+type SavedCache = Option<(SavedStamp, Arc<Vec<SvmFile>>)>;
 // (stint, lap, recording size) → trace, oldest first.
 type TraceCache = Vec<((i64, usize, u64), Arc<LapTrace>)>;
+type ScalesCache = HashMap<String, (u64, SavedStamp, CarScales)>;
+
+// Cached cross-stint aggregates invalidated whenever recordings or liveries change.
+pub struct SessionSnapshot {
+    pub sessions: Vec<Session>,
+    pub facts: Vec<String>,
+    pub complete_laps: usize,
+}
 
 pub struct App {
     pub store: Mutex<Store>,
@@ -57,6 +68,9 @@ pub struct App {
     pub updates: Updates,
     saved: Mutex<SavedCache>,
     traces: Mutex<TraceCache>,
+    sessions_cache: Mutex<Option<(u64, Arc<SessionSnapshot>)>>,
+    scales_cache: Mutex<ScalesCache>,
+    data_gen: AtomicU64,
     running: Mutex<Option<(bool, Instant)>>,
     // The game's livery list was stored during this run of the game.
     liveries_read: AtomicBool,
@@ -84,10 +98,21 @@ impl App {
             updates: Updates::new(env!("CARGO_PKG_VERSION")),
             saved: Mutex::new(None),
             traces: Mutex::new(Vec::new()),
+            sessions_cache: Mutex::new(None),
+            scales_cache: Mutex::new(HashMap::new()),
+            data_gen: AtomicU64::new(0),
             running: Mutex::new(None),
             liveries_read: AtomicBool::new(false),
             relabelled: AtomicBool::new(false),
         })
+    }
+
+    pub fn bump_data_gen(&self) {
+        self.data_gen.fetch_add(1, Ordering::Release);
+    }
+
+    pub fn data_gen(&self) -> u64 {
+        self.data_gen.load(Ordering::Acquire)
     }
 
     pub fn store(&self) -> MutexGuard<'_, Store> {
@@ -115,19 +140,59 @@ impl App {
         }
     }
 
-    // Every saved setup, re-read when the Settings folders change.
-    pub fn saved_setups(&self) -> Arc<Vec<SvmFile>> {
-        let Some(dir) = self.paths.as_ref().map(LmuPaths::settings) else { return Arc::new(Vec::new()) };
+    // Every saved setup with its directory stamp, re-read when the Settings folders change.
+    pub fn saved_setups_stamped(&self) -> (SavedStamp, Arc<Vec<SvmFile>>) {
+        let Some(dir) = self.paths.as_ref().map(LmuPaths::settings) else { return ((0, UNIX_EPOCH), Arc::new(Vec::new())) };
         let stamp = svm_stamp(&dir);
         let mut cache = self.saved.lock().unwrap_or_else(|e| e.into_inner());
         match cache.as_ref() {
-            Some((s, files)) if *s == stamp => files.clone(),
+            Some((s, files)) if *s == stamp => (*s, files.clone()),
             _ => {
                 let files = Arc::new(read_settings(&dir));
                 *cache = Some((stamp, files.clone()));
-                files
+                (stamp, files)
             }
         }
+    }
+
+    // Cached CarScales per car model signature, keyed by (data_gen, saved_stamp).
+    pub fn scales_of(&self, store: &Store, signature: &str, saved: &[SvmFile], stamp: SavedStamp) -> Result<CarScales, StoreError> {
+        let gen = self.data_gen();
+        if let Some((g, st, scales)) = self.scales_cache.lock().unwrap_or_else(|e| e.into_inner()).get(signature) {
+            if *g == gen && *st == stamp {
+                return Ok(scales.clone());
+            }
+        }
+        let setups = store.setups_of(signature)?;
+        let scales = CarScales::collect(&setups, saved);
+        self.scales_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(signature.to_string(), (gen, stamp, scales.clone()));
+        Ok(scales)
+    }
+
+    // Cached sessions, facts, and lap totals invalidated whenever recordings or liveries change.
+    pub fn session_snapshot(&self) -> Result<Arc<SessionSnapshot>, StoreError> {
+        let gen = self.data_gen();
+        if let Some((g, snap)) = self.sessions_cache.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            if *g == gen {
+                return Ok(snap.clone());
+            }
+        }
+        let (laps, liveries) = {
+            let store = self.store();
+            (store.stint_laps()?, store.liveries()?)
+        };
+        let mut sessions = sessions_from_laps(&laps);
+        for s in &mut sessions {
+            s.model = liveries.get(&s.livery).map(|v| v.name.clone());
+        }
+        let facts = facts_from_laps(&laps);
+        let complete_laps = laps.iter().map(|s| s.laps.iter().filter(|l| l.complete).count()).sum();
+        let snap = Arc::new(SessionSnapshot { sessions, facts, complete_laps });
+        *self.sessions_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((gen, snap.clone()));
+        Ok(snap)
     }
 
     /* Stores the game's livery list once per run of the game; read again
@@ -146,6 +211,7 @@ impl App {
                 self.liveries_read.store(true, Ordering::Relaxed);
                 if changed > 0 {
                     self.relabelled.store(true, Ordering::Relaxed);
+                    self.bump_data_gen();
                 }
             }
             Err(e) => self.status().last_error = Some(e.to_string()),
@@ -203,6 +269,7 @@ impl App {
         if n > 0 {
             st.imported += n;
             st.last_import = Some(unix_now());
+            self.bump_data_gen();
         }
         Ok(n)
     }
@@ -233,6 +300,9 @@ impl App {
             }
         }
         self.traces.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        if done > 0 {
+            self.bump_data_gen();
+        }
         Ok(done)
     }
 

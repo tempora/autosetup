@@ -46,6 +46,7 @@ impl SvmEntry {
 pub struct SvmFile {
     lines: Vec<String>,
     entries: HashMap<(Option<String>, String), SvmEntry>,
+    vm: HashMap<String, (i32, Option<String>)>,
     pub path: Option<PathBuf>,
 }
 
@@ -85,7 +86,7 @@ impl SvmFile {
             lines.push(rest[..end].to_string());
             rest = &rest[end..];
         }
-        let mut f = Self { lines, entries: HashMap::new(), path: None };
+        let mut f = Self { lines, entries: HashMap::new(), vm: HashMap::new(), path: None };
         f.reindex();
         f
     }
@@ -99,22 +100,27 @@ impl SvmFile {
 
     fn reindex(&mut self) {
         self.entries.clear();
+        self.vm.clear();
+        let map = &mapping().svm_to_vm;
         let mut section: Option<String> = None;
         for (i, line) in self.lines.iter().enumerate() {
             let (body, _) = split_eol(line);
             if let Some(s) = parse_section(body) {
                 section = Some(s.to_string());
             } else if let Some((key, raw, comment)) = parse_setting(body) {
-                self.entries.insert(
-                    (section.clone(), key.to_string()),
-                    SvmEntry {
-                        section: section.clone(),
-                        key: key.to_string(),
-                        raw: raw.to_string(),
-                        comment: comment.map(str::to_string),
-                        line: i,
-                    },
-                );
+                let entry = SvmEntry {
+                    section: section.clone(),
+                    key: key.to_string(),
+                    raw: raw.to_string(),
+                    comment: comment.map(str::to_string),
+                    line: i,
+                };
+                if let (Some(sec), Some(idx)) = (&entry.section, entry.index()) {
+                    if let Some(vm) = map.get(&(sec.clone(), entry.key.clone())) {
+                        self.vm.insert(vm.clone(), (idx, entry.comment.clone()));
+                    }
+                }
+                self.entries.insert((section.clone(), key.to_string()), entry);
             }
         }
     }
@@ -142,15 +148,8 @@ impl SvmFile {
     }
 
     // Index and label of every mapped setting, keyed by telemetry name.
-    pub fn vm_values(&self) -> HashMap<String, (i32, Option<String>)> {
-        let map = &mapping().svm_to_vm;
-        self.entries
-            .values()
-            .filter_map(|e| {
-                let vm = map.get(&(e.section.clone()?, e.key.clone()))?;
-                Some((vm.clone(), (e.index()?, e.comment.clone())))
-            })
-            .collect()
+    pub fn vm_values(&self) -> &HashMap<String, (i32, Option<String>)> {
+        &self.vm
     }
 
     pub fn set(&mut self, section: &str, key: &str, index: i32, label: Option<&str>) -> Result<(), SvmError> {
@@ -161,9 +160,13 @@ impl SvmFile {
         let (_, eol) = split_eol(&self.lines[e.line]);
         let comment = label.map(|l| format!("//{l}")).unwrap_or_default();
         self.lines[e.line] = format!("{key}={index}{comment}{eol}");
+        let comment_owned = label.map(str::to_string);
+        if let Some(vm) = mapping().svm_to_vm.get(&(section.to_string(), key.to_string())) {
+            self.vm.insert(vm.clone(), (index, comment_owned.clone()));
+        }
         self.entries.insert(
             (Some(section.to_string()), key.to_string()),
-            SvmEntry { raw: index.to_string(), comment: label.map(str::to_string), ..e },
+            SvmEntry { raw: index.to_string(), comment: comment_owned, ..e },
         );
         Ok(())
     }
@@ -233,22 +236,19 @@ impl SvmFile {
    a file from an older game version.  */
 pub fn match_score(setup: &CarSetup, svm: &SvmFile) -> f64 {
     let values = svm.vm_values();
-    let present: Vec<_> = setup
-        .params
-        .iter()
-        .filter(|(k, p)| p.adjustable() && !do_not_write(k) && values.contains_key(*k))
-        .collect();
-    if present.is_empty() {
-        return 0.0;
+    let (mut present, mut misses) = (0usize, 0usize);
+    for (k, p) in &setup.params {
+        if !p.adjustable() || do_not_write(k) {
+            continue;
+        }
+        if let Some((index, label)) = values.get(k) {
+            present += 1;
+            if *index != p.value || label.as_deref().map(str::trim) != Some(p.text.trim()) {
+                misses += 1;
+            }
+        }
     }
-    let misses = present
-        .iter()
-        .filter(|(k, p)| {
-            let (index, label) = &values[*k];
-            *index != p.value || label.as_deref().map(str::trim) != Some(p.text.trim())
-        })
-        .count();
-    1.0 - misses as f64 / present.len() as f64
+    if present == 0 { 0.0 } else { 1.0 - misses as f64 / present as f64 }
 }
 
 // Every saved setup under `<settings>/<track>/*.svm` that parses.

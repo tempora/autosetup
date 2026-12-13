@@ -87,6 +87,15 @@ impl Proposal {
 }
 
 pub fn plan<M: MechanicalModel>(model: &M, input: &PlanInput<'_>) -> Proposal {
+    plan_inner(model, input, true)
+}
+
+// Balance search without damper regression or pace-hint walk (used by Trim::Safe).
+pub fn plan_balance_only<M: MechanicalModel>(model: &M, input: &PlanInput<'_>) -> Proposal {
+    plan_inner(model, input, false)
+}
+
+fn plan_inner<M: MechanicalModel>(model: &M, input: &PlanInput<'_>, full: bool) -> Proposal {
     let rules = apply_rules(&RuleInput {
         setup: input.setup,
         class: input.class,
@@ -109,23 +118,27 @@ pub fn plan<M: MechanicalModel>(model: &M, input: &PlanInput<'_>) -> Proposal {
         flags: &input.flags,
         toggles: input.toggles,
     }
-    .solve();
-    // Lock any slow-damper keys the unified balance solver already moved so the
-    // fast-damper/histogram pass does not overwrite or duplicate them.
-    let mut damper_locks = search_locks;
-    for c in &solution.changes {
-        for k in c.kind.keys() {
-            damper_locks.insert((*k).to_string());
+    .solve_with_hint(full);
+    let dampers = if full {
+        // Lock any slow-damper keys the unified balance solver already moved so the
+        // fast-damper/histogram pass does not overwrite or duplicate them.
+        let mut damper_locks = search_locks;
+        for c in &solution.changes {
+            for k in c.kind.keys() {
+                damper_locks.insert((*k).to_string());
+            }
         }
-    }
-    let dampers = plan_dampers(&DamperInput {
-        setup: input.setup,
-        history: input.damper_history,
-        kerbs_unstable: input.flags.kerbs_unstable,
-        main_changes: !solution.changes.is_empty(),
-        locks: &damper_locks,
-        target: &target,
-        chosen: &solution.chosen,
-    });
+        plan_dampers(&DamperInput {
+            setup: input.setup,
+            history: input.damper_history,
+            kerbs_unstable: input.flags.kerbs_unstable,
+            main_changes: !solution.changes.is_empty(),
+            locks: &damper_locks,
+            target: &target,
+            chosen: &solution.chosen,
+        })
+    } else {
+        DamperPlan::default()
+    };
     Proposal { verification: input.verification, rules, dampers, target, solution }
 }

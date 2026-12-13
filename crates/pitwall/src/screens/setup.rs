@@ -15,14 +15,14 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
-use crate::chassis::{BalanceCell, CornerPhase, SpeedBand};
+use crate::chassis::{BalanceCell, CarClass, CornerPhase, SpeedBand};
 use crate::lmu::scales::{value_of, CarScales};
 use crate::lmu::svm::SvmFile;
 use crate::metrics::suspension::{VelocityHistogram, BINS, BIN_MM_S, RANGE_MM_S};
 use crate::metrics::StintMetrics;
 use crate::opt::pack::{trim_setup, Trim};
 use crate::opt::solve::Toggles;
-use crate::opt::target::{Anchor, RANGE_STEPS};
+use crate::opt::target::{Anchor, BalanceTarget, RANGE_STEPS};
 use crate::opt::why::{capitalise, change_reason, damper_reason, explain_with, rule_label, Why};
 use crate::screens::names::{pretty_name, setup_diff};
 use crate::setup::CarSetup;
@@ -112,7 +112,7 @@ pub struct PlanView {
     pub car_key: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ProposalPayload {
     // The stint the proposal is built from.
     pub stint_id: i64,
@@ -124,6 +124,12 @@ pub struct ProposalPayload {
     // Brake pressure is set by feel on this car (no ABS): the lock-ups button applies.
     pub brake_pressure_by_feel: bool,
     pub plan: PlanView,
+    #[serde(skip)]
+    pub base: StoredStint,
+    #[serde(skip)]
+    pub proposed: CarSetup,
+    #[serde(skip)]
+    pub scales: CarScales,
 }
 
 struct Labels<'a> {
@@ -173,15 +179,51 @@ fn signature(file_name: &str, base: &CarSetup, proposed: &CarSetup) -> String {
     format!("{:016x}", text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)))
 }
 
+fn target_from(tg: &BalanceTarget, class: CarClass, car_key: String) -> TargetView {
+    TargetView {
+        cells: tg.cells.iter().map(|c| (cell_key(c.cell), c.centre.raw())).collect(),
+        tolerance: tg.cells.iter().map(|c| (cell_key(c.cell), c.tolerance.raw())).collect(),
+        anchor: match tg.anchor {
+            Anchor::Fingerprint => "fingerprint",
+            Anchor::FastNeutral => "fast_neutral",
+        },
+        front: tg.sliders.front.raw(),
+        rear: tg.sliders.rear.raw(),
+        fast: tg.sliders.fast.raw(),
+        span: class.feel_step().raw() * RANGE_STEPS,
+        car_key,
+    }
+}
+
+// Target balance for `stint_id` without running the solver, dampers, or CarScales.
+pub fn target_view(store: &Store, stint_id: i64) -> Result<Option<TargetView>, StoreError> {
+    let Some(asked) = store.stint_by_id(stint_id)? else { return Ok(None) };
+    let Some((base, _)) = store.resolve_base(&asked.file_name)? else { return Ok(None) };
+    let m = base.usable().expect("bases are usable");
+    let cells = m.cells_off_kerb();
+    let fingerprint = store.fingerprint(&base.signature)?;
+    let sliders = store.sliders_for(&asked.file_name, &base)?;
+    let tg = BalanceTarget::new(m.class, &cells, fingerprint.as_ref().map(|f| f.cells.as_slice()), sliders);
+    Ok(Some(target_from(&tg, m.class, base.signature)))
+}
+
 /* The proposal for stint `stint_id`; `saved` are the parsed .svm files the
    car's scale draws labels from.  None for an unknown or unusable stint.  */
 pub fn proposal(store: &Store, saved: &[SvmFile], stint_id: i64, toggles: Toggles) -> Result<Option<ProposalPayload>, StoreError> {
+    proposal_with(store, stint_id, toggles, |sig| Ok(CarScales::collect(&store.setups_of(sig)?, saved)))
+}
+
+pub fn proposal_with(
+    store: &Store,
+    stint_id: i64,
+    toggles: Toggles,
+    scales_of: impl FnOnce(&str) -> Result<CarScales, StoreError>,
+) -> Result<Option<ProposalPayload>, StoreError> {
     let Some(asked) = store.stint_by_id(stint_id)? else { return Ok(None) };
     let Some(planned) = store.plan_for(&asked.file_name, toggles)? else { return Ok(None) };
-    let base = &planned.base;
+    let base = planned.base;
     let p = &planned.proposal;
-    let setups: Vec<CarSetup> = store.usable_stints()?.into_iter().filter(|s| s.signature == base.signature).map(|s| s.meta.setup).collect();
-    let scales = CarScales::collect(&setups, saved);
+    let scales = scales_of(&base.signature)?;
     let labels = Labels { scales: &scales };
     let row = |keys: Vec<String>, name: String, from: i32, to: i32, reason: String| {
         let (before_text, _) = labels.text(&keys[0], from);
@@ -202,20 +244,7 @@ pub fn proposal(store: &Store, saved: &[SvmFile], stint_id: i64, toggles: Toggle
     let proposed = p.setup_from(&base.meta.setup);
     let m: &StintMetrics = base.usable().expect("bases are usable");
     let class = m.class;
-    let tg = &p.target;
-    let target = TargetView {
-        cells: tg.cells.iter().map(|c| (cell_key(c.cell), c.centre.raw())).collect(),
-        tolerance: tg.cells.iter().map(|c| (cell_key(c.cell), c.tolerance.raw())).collect(),
-        anchor: match tg.anchor {
-            Anchor::Fingerprint => "fingerprint",
-            Anchor::FastNeutral => "fast_neutral",
-        },
-        front: tg.sliders.front.raw(),
-        rear: tg.sliders.rear.raw(),
-        fast: tg.sliders.fast.raw(),
-        span: class.feel_step().raw() * RANGE_STEPS,
-        car_key: base.signature.clone(),
-    };
+    let target = target_from(&p.target, class, base.signature.clone());
     let short = match &planned.undone {
         Some(u) => Some(Short { stint: u.id, undrivable: store.rating(&u.file_name)?.and_then(|r| r.undrivable) }),
         None => None,
@@ -223,22 +252,33 @@ pub fn proposal(store: &Store, saved: &[SvmFile], stint_id: i64, toggles: Toggle
     let has = |k: &str| base.meta.setup.params.get(k).is_some_and(|q| q.adjustable());
     let locks = store.locks(&base.signature, &base.meta.layout)?.into_iter().map(|key| LockRow { name: pretty_name(&key), key }).collect();
     let why = explain_with(p, &|k, i| scales.label(k, i).map(|l| if l.exact { l.text } else { format!("≈ {}", l.text) }));
+    let sig = signature(&base.file_name, &base.meta.setup, &proposed);
+    let brake_pressure_by_feel = class.knowledge().brake_pressure_pct.is_some() && has("VM_BRAKE_PRESSURE") && !has("VM_ANTILOCKBRAKESYSTEMMAP");
+    let measured = Measured { cells: m.cells_off_kerb().iter().map(|c| (cell_key(c.cell), [c.ua.raw(), c.ua_se.raw()])).collect() };
+    let predicted = p.solution.chosen.cells.iter().map(|c| (cell_key(c.cell), [c.predicted_ua.raw(), c.predicted_lat.raw()])).collect();
+    let plat = platform(&base.meta.setup, &labels).zip(platform(&proposed, &labels)).map(|(current, proposed)| PlatformView { current, proposed });
+    let stint_id = base.id;
+    let car_class = base.meta.car_class.clone();
+    let car_key = base.signature.clone();
     Ok(Some(ProposalPayload {
-        stint_id: base.id,
-        car_class: base.meta.car_class.clone(),
-        signature: signature(&base.file_name, &base.meta.setup, &proposed),
+        stint_id,
+        car_class,
+        signature: sig,
         changes,
         locks,
         why,
-        brake_pressure_by_feel: class.knowledge().brake_pressure_pct.is_some() && has("VM_BRAKE_PRESSURE") && !has("VM_ANTILOCKBRAKESYSTEMMAP"),
+        brake_pressure_by_feel,
         plan: PlanView {
             target,
-            measured: Measured { cells: m.cells_off_kerb().iter().map(|c| (cell_key(c.cell), [c.ua.raw(), c.ua_se.raw()])).collect() },
-            predicted: p.solution.chosen.cells.iter().map(|c| (cell_key(c.cell), [c.predicted_ua.raw(), c.predicted_lat.raw()])).collect(),
-            platform: platform(&base.meta.setup, &labels).zip(platform(&proposed, &labels)).map(|(current, proposed)| PlatformView { current, proposed }),
+            measured,
+            predicted,
+            platform: plat,
             short,
-            car_key: base.signature.clone(),
+            car_key,
         },
+        base,
+        proposed,
+        scales,
     }))
 }
 
@@ -318,9 +358,16 @@ pub struct PackPayload {
 /* The trims of stint `stint_id` as settled (opt::pack), each against the
    stint's setup as driven.  None for an unknown or unusable stint.  */
 pub fn pack(store: &Store, saved: &[SvmFile], stint_id: i64) -> Result<Option<PackPayload>, StoreError> {
+    pack_with(store, stint_id, |sig| Ok(CarScales::collect(&store.setups_of(sig)?, saved)))
+}
+
+pub fn pack_with(
+    store: &Store,
+    stint_id: i64,
+    scales_of: impl FnOnce(&str) -> Result<CarScales, StoreError>,
+) -> Result<Option<PackPayload>, StoreError> {
     let Some(base) = store.stint_by_id(stint_id)?.filter(|s| s.usable().is_some()) else { return Ok(None) };
-    let setups: Vec<CarSetup> = store.usable_stints()?.into_iter().filter(|s| s.signature == base.signature).map(|s| s.meta.setup).collect();
-    let scales = CarScales::collect(&setups, saved);
+    let scales = scales_of(&base.signature)?;
     let labels = Labels { scales: &scales };
     let locks = store.locks(&base.signature, &base.meta.layout)?;
     let safe = store.plan_safe(&base.file_name)?.filter(|p| p.base.file_name == base.file_name).map(|p| p.proposal);

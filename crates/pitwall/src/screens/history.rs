@@ -13,7 +13,7 @@ use crate::lmu::builds::format_recording_time;
 use crate::metrics::laps::Lap;
 use crate::metrics::StintMetrics;
 use crate::screens::names::{setup_diff, SetupChange};
-use crate::store::{Rating, Store, StoreError, StoredStint};
+use crate::store::{Rating, StintLaps, Store, StoreError, StoredStint};
 
 pub const SESSION_GAP_S: i64 = 2 * 3600;
 pub const CLEAN_SLOW_FACTOR: f64 = 1.03;
@@ -43,34 +43,44 @@ pub fn context_of(s: &StoredStint) -> String {
     format!("{}|{}", s.meta.car_name, s.meta.layout)
 }
 
-fn span(m: &StintMetrics) -> f64 {
-    match (m.laps.first(), m.laps.last()) {
+fn lap_span(laps: &[Lap]) -> f64 {
+    match (laps.first(), laps.last()) {
         (Some(a), Some(b)) => (b.end - a.start).raw(),
         _ => 0.0,
     }
 }
 
 fn started(s: &StoredStint) -> i64 {
-    s.meta.recorded_at.unwrap_or_else(|| s.file_mtime - s.usable().map_or(0.0, span) as i64)
+    s.meta.recorded_at.unwrap_or_else(|| s.file_mtime - s.usable().map_or(0.0, |m| lap_span(&m.laps)) as i64)
 }
 
-fn flying(m: &StintMetrics) -> impl Iterator<Item = &Lap> {
-    m.laps.iter().filter(|l| l.is_flying())
+fn flying(laps: &[Lap]) -> impl Iterator<Item = &Lap> {
+    laps.iter().filter(|l| l.is_flying())
 }
 
-fn best_lap(m: &StintMetrics) -> Option<f64> {
-    flying(m).map(|l| l.time().raw()).min_by(f64::total_cmp)
+fn best_lap(laps: &[Lap]) -> Option<f64> {
+    flying(laps).map(|l| l.time().raw()).min_by(f64::total_cmp)
 }
 
-// Every session, newest first; `stints` are usable stints, oldest first.
-pub fn sessions(stints: &[StoredStint]) -> Vec<Session> {
-    let mut order: Vec<&StoredStint> = stints.iter().filter(|s| s.usable().is_some()).collect();
-    order.sort_by_key(|s| (started(s), s.id));
+struct SessionRow<'a> {
+    id: i64,
+    start: i64,
+    span_s: i64,
+    car_name: &'a str,
+    livery: &'a str,
+    car_class: &'a str,
+    track: &'a str,
+    layout: &'a str,
+    recorded_at: Option<i64>,
+    laps: &'a [Lap],
+}
+
+fn build_sessions(mut order: Vec<SessionRow<'_>>) -> Vec<Session> {
+    order.sort_by_key(|s| (s.start, s.id));
     let mut out: Vec<(Session, i64)> = Vec::new();
     for s in order {
-        let m = s.usable().expect("filtered to usable");
-        let (start, context) = (started(s), context_of(s));
-        let open = out.iter_mut().rev().find(|(x, _)| x.context == context).filter(|(_, end)| start - *end <= SESSION_GAP_S);
+        let context = format!("{}|{}", s.car_name, s.layout);
+        let open = out.iter_mut().rev().find(|(x, _)| x.context == context).filter(|(_, end)| s.start - *end <= SESSION_GAP_S);
         let (cur, end) = match open {
             Some(c) => c,
             None => {
@@ -78,32 +88,79 @@ pub fn sessions(stints: &[StoredStint]) -> Vec<Session> {
                     Session {
                         id: s.id,
                         context,
-                        car_name: s.meta.car_name.clone(),
-                        livery: s.meta.livery.clone(),
-                        car_class: s.meta.car_class.clone(),
-                        track: s.meta.track.clone(),
-                        layout: s.meta.layout.clone(),
-                        recorded_at: s.meta.recorded_at.map(format_recording_time),
+                        car_name: s.car_name.to_string(),
+                        livery: s.livery.to_string(),
+                        car_class: s.car_class.to_string(),
+                        track: s.track.to_string(),
+                        layout: s.layout.to_string(),
+                        recorded_at: s.recorded_at.map(format_recording_time),
                         stint_ids: Vec::new(),
                         laps: 0,
                         best: None,
                         stints: 0,
                         model: None,
                     },
-                    start,
+                    s.start,
                 ));
                 out.last_mut().expect("just pushed")
             }
         };
         cur.stint_ids.push(s.id);
         cur.stints += 1;
-        cur.laps += flying(m).count();
-        cur.best = [cur.best, best_lap(m)].into_iter().flatten().min_by(f64::total_cmp);
-        *end = (*end).max(start + span(m) as i64);
+        cur.laps += flying(s.laps).count();
+        cur.best = [cur.best, best_lap(s.laps)].into_iter().flatten().min_by(f64::total_cmp);
+        *end = (*end).max(s.start + s.span_s);
     }
     let mut sessions: Vec<Session> = out.into_iter().map(|(s, _)| s).collect();
     sessions.sort_by_key(|s| std::cmp::Reverse(*s.stint_ids.last().expect("a session has a stint")));
     sessions
+}
+
+// Every session, newest first; `stints` are usable stints, oldest first.
+pub fn sessions(stints: &[StoredStint]) -> Vec<Session> {
+    let rows = stints
+        .iter()
+        .filter_map(|s| {
+            let m = s.usable()?;
+            let span_s = lap_span(&m.laps) as i64;
+            Some(SessionRow {
+                id: s.id,
+                start: s.meta.recorded_at.unwrap_or(s.file_mtime - span_s),
+                span_s,
+                car_name: &s.meta.car_name,
+                livery: &s.meta.livery,
+                car_class: &s.meta.car_class,
+                track: &s.meta.track,
+                layout: &s.meta.layout,
+                recorded_at: s.meta.recorded_at,
+                laps: &m.laps,
+            })
+        })
+        .collect();
+    build_sessions(rows)
+}
+
+// Every session, newest first, from lightweight lap-only headers.
+pub fn sessions_from_laps(stints: &[StintLaps]) -> Vec<Session> {
+    let rows = stints
+        .iter()
+        .map(|s| {
+            let span_s = lap_span(&s.laps) as i64;
+            SessionRow {
+                id: s.id,
+                start: s.recorded_at.unwrap_or(s.file_mtime - span_s),
+                span_s,
+                car_name: &s.car_name,
+                livery: &s.livery,
+                car_class: &s.car_class,
+                track: &s.track,
+                layout: &s.layout,
+                recorded_at: s.recorded_at,
+                laps: &s.laps,
+            }
+        })
+        .collect();
+    build_sessions(rows)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -117,12 +174,11 @@ pub struct LapRow {
     pub off_track: bool,
 }
 
-pub fn lap_rows(m: &StintMetrics) -> Vec<LapRow> {
-    let mut times: Vec<f64> = flying(m).map(|l| l.time().raw()).collect();
+fn lap_rows_of(laps: &[Lap]) -> Vec<LapRow> {
+    let mut times: Vec<f64> = flying(laps).map(|l| l.time().raw()).collect();
     times.sort_by(f64::total_cmp);
     let limit = crate::metrics::stats::median(&times).map_or(0.0, |md| md * CLEAN_SLOW_FACTOR);
-    m.laps
-        .iter()
+    laps.iter()
         .enumerate()
         .map(|(seq, l)| LapRow {
             seq,
@@ -134,6 +190,10 @@ pub fn lap_rows(m: &StintMetrics) -> Vec<LapRow> {
             off_track: false,
         })
         .collect()
+}
+
+pub fn lap_rows(m: &StintMetrics) -> Vec<LapRow> {
+    lap_rows_of(&m.laps)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -186,9 +246,9 @@ pub struct Stints {
 
 // The stints of the session that starts with stint `session_id`, oldest first.
 pub fn session_stints(store: &Store, session_id: i64) -> Result<Option<Stints>, StoreError> {
-    let all = store.usable_stints()?;
-    let Some(session) = sessions(&all).into_iter().find(|s| s.id == session_id) else { return Ok(None) };
-    let mut context: Vec<&StoredStint> = all.iter().filter(|s| context_of(s) == session.context).collect();
+    let Some(anchor) = store.stint_by_id(session_id)?.filter(|s| s.usable().is_some()) else { return Ok(None) };
+    let mut context = store.stints_by_context(&anchor.meta.car_name, &anchor.meta.layout)?;
+    let Some(session) = sessions(&context).into_iter().find(|s| s.id == session_id) else { return Ok(None) };
     context.sort_by_key(|s| (started(s), s.id));
     let stints = context
         .iter()
@@ -212,24 +272,20 @@ pub fn session_stints(store: &Store, session_id: i64) -> Result<Option<Stints>, 
     Ok(Some(Stints { context: session.context, session: session.id, stints }))
 }
 
-/* Every true sentence the Welcome screen may show about the driver's own
-   laps, empty with no flying laps.  The caller picks one.  */
-pub fn facts(stints: &[StoredStint]) -> Vec<String> {
+fn build_facts(mut order: Vec<SessionRow<'_>>) -> Vec<String> {
     use std::collections::BTreeMap;
-    let mut order: Vec<&StoredStint> = stints.iter().filter(|s| s.usable().is_some()).collect();
-    order.sort_by_key(|s| (started(s), s.id));
+    order.sort_by_key(|s| (s.start, s.id));
     let (mut by_track, mut by_car): (BTreeMap<&str, usize>, BTreeMap<&str, usize>) = Default::default();
     let mut bests: BTreeMap<(&str, &str), Vec<f64>> = BTreeMap::new();
     for s in &order {
-        let m = s.usable().expect("usable");
-        let n = flying(m).count();
+        let n = flying(s.laps).count();
         if n == 0 {
             continue;
         }
-        *by_track.entry(s.meta.layout.as_str()).or_default() += n;
-        *by_car.entry(s.meta.car_name.as_str()).or_default() += n;
-        if let Some(b) = lap_rows(m).iter().filter(|l| l.clean).map(|l| l.time).min_by(f64::total_cmp) {
-            bests.entry((s.meta.car_name.as_str(), s.meta.layout.as_str())).or_default().push(b);
+        *by_track.entry(s.layout).or_default() += n;
+        *by_car.entry(s.car_name).or_default() += n;
+        if let Some(b) = lap_rows_of(s.laps).iter().filter(|l| l.clean).map(|l| l.time).min_by(f64::total_cmp) {
+            bests.entry((s.car_name, s.layout)).or_default().push(b);
         }
     }
     let most = |m: &BTreeMap<&str, usize>| m.iter().max_by_key(|(k, n)| (**n, std::cmp::Reverse(**k))).map(|(k, n)| (k.to_string(), *n));
@@ -249,4 +305,51 @@ pub fn facts(stints: &[StoredStint]) -> Vec<String> {
         }
     }
     out
+}
+
+/* Every true sentence the Welcome screen may show about the driver's own
+   laps, empty with no flying laps.  The caller picks one.  */
+pub fn facts(stints: &[StoredStint]) -> Vec<String> {
+    let rows = stints
+        .iter()
+        .filter_map(|s| {
+            let m = s.usable()?;
+            let span_s = lap_span(&m.laps) as i64;
+            Some(SessionRow {
+                id: s.id,
+                start: s.meta.recorded_at.unwrap_or(s.file_mtime - span_s),
+                span_s,
+                car_name: &s.meta.car_name,
+                livery: &s.meta.livery,
+                car_class: &s.meta.car_class,
+                track: &s.meta.track,
+                layout: &s.meta.layout,
+                recorded_at: s.meta.recorded_at,
+                laps: &m.laps,
+            })
+        })
+        .collect();
+    build_facts(rows)
+}
+
+pub fn facts_from_laps(stints: &[StintLaps]) -> Vec<String> {
+    let rows = stints
+        .iter()
+        .map(|s| {
+            let span_s = lap_span(&s.laps) as i64;
+            SessionRow {
+                id: s.id,
+                start: s.recorded_at.unwrap_or(s.file_mtime - span_s),
+                span_s,
+                car_name: &s.car_name,
+                livery: &s.livery,
+                car_class: &s.car_class,
+                track: &s.track,
+                layout: &s.layout,
+                recorded_at: s.recorded_at,
+                laps: &s.laps,
+            }
+        })
+        .collect();
+    build_facts(rows)
 }
