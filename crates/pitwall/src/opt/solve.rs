@@ -9,12 +9,18 @@
    target band, in tolerances), then pace: the share of cornering time saved,
    Σ time_share · Δv/v with Δv/v = ½ Δa_lat/a_lat (v² = a·R on the same line),
    less a small cost per click moved.  Local search walks single- and two-click moves from the
-   stint's setup within each Dim's reach.
+   stint's setup within each Dim's reach.  The pace hint walks on from the
+   proposal the same way, gated by everything but balance and ranked by time
+   saved less a cost per click of its own, so it lists only moves that add
+   time beyond the proposal.
 
    Gates reject candidates and are counted on every result, so a broken gate
    shows as a rejection count rather than an empty "already optimal" answer:
-     Balance         takes any cell further outside its band than the unmoved
-                     setup (no cell's balance is traded for another's)
+     Balance         raises the time-weighted band excess above the unmoved
+                     setup's, in total or over the cells a moved feel slider
+                     covers (what the driver asked for is never traded away
+                     for other cells; single cells may trade, as a per-cell
+                     gate deadlocks on cross-talk)
      Undrivable      repeats, as far or further, a move of a stint flagged undrivable
      KerbStiffening  stiffens a bar or spring while kerbs are flagged unstable
      Countersteer    (proposal, switchable) adds rotation in a cell where the stint
@@ -28,7 +34,7 @@ use crate::chassis::{BalanceCell, CornerPhase};
 use crate::metrics::balance::CellStats;
 use crate::metrics::summary::StintSummary;
 use crate::opt::space::{Candidate, DimKind, Space};
-use crate::opt::target::{BalanceTarget, CellTarget};
+use crate::opt::target::{BalanceTarget, CellTarget, FeelAxis};
 use crate::physics::{CornerState, MechanicalModel};
 use crate::setup::CarSetup;
 use crate::units::{Degrees, Gs, MetersPerSec};
@@ -53,6 +59,13 @@ pub const COUNTERSTEER_S_PER_PASS: f64 = 0.05;
 // Minimum extra rotation (deg) on a sliding cell before Gate::Countersteer
 // blocks a candidate, so tiny cross-talk does not veto entry-focused moves.
 const COUNTERSTEER_MARGIN_DEG: f64 = 0.015;
+
+// Cost of moving from `from` to `to`: per click and per setting touched.
+fn move_cost(from: &[i32], to: &[i32]) -> f64 {
+    let clicks: i32 = from.iter().zip(to).map(|(a, b)| (a - b).abs()).sum();
+    let dims = from.iter().zip(to).filter(|(a, b)| a != b).count() as f64;
+    CHANGE_COST * f64::from(clicks) + DIM_COST * dims
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Gate {
@@ -120,8 +133,12 @@ pub struct Evaluated {
     pub candidate: Candidate,
     pub cells: Vec<CellPrediction>,
     pub band_excess: f64,
-    // Share of cornering-equivalent time saved against the stint as driven (corners + straights).
+    // Share of cornering-equivalent time saved against the stint as driven
+    // (corners + straights), less the cost of the moves.
     pub pace: f64,
+    // The same before move costs.
+    #[serde(default)]
+    pub time_saved: f64,
     // Predicted top-speed change (km/h) from aerodynamic drag delta, when v_max is measured.
     #[serde(default)]
     pub v_max_delta_kmh: Option<f64>,
@@ -206,7 +223,6 @@ impl<M: MechanicalModel> Solver<'_, M> {
         let band_excess: f64 = cells.iter().filter_map(|p| Some(p.weight * p.target?.excess(p.predicted_ua))).sum();
         let base_idx = self.space.base();
         let clicks: i32 = cand.iter().zip(&base_idx).map(|(a, b)| (a - b).abs()).sum();
-        let dims_moved = cand.iter().zip(&base_idx).filter(|(a, b)| a != b).count() as f64;
         let cornering: f64 = cells.iter().filter(|p| p.cell.phase != CornerPhase::Braking).map(|p| p.weight).sum();
         let base_mv = self.space.setup.mechanical_vector();
         let cand_mv = self.space.mechanical(cand);
@@ -222,20 +238,25 @@ impl<M: MechanicalModel> Solver<'_, M> {
         };
         let straight_pace = straight_weight * STRAIGHT_V_EFF * v_max_frac;
         let v_max_delta_kmh = self.summary.v_max_ms.map(|v| v * 3.6 * v_max_frac);
-        let pace = cells
+        let time_saved = cells
             .iter()
             .filter(|p| p.cell.phase != CornerPhase::Braking && p.measured_lat.raw() > 0.0)
             .map(|p| p.weight / cornering.max(1e-9) * 0.5 * ((p.predicted_lat - p.measured_lat) / p.measured_lat))
             .sum::<f64>()
-            + straight_pace
-            - CHANGE_COST * f64::from(clicks)
-            - DIM_COST * dims_moved;
+            + straight_pace;
+        let pace = time_saved - move_cost(&base_idx, cand);
 
         let mut failed = Vec::new();
-        let base_excess = base.map(|b| {
-            b.iter().filter_map(|p| Some(p.weight * p.target?.excess(p.predicted_ua))).sum::<f64>()
-        });
-        if base_excess.is_some_and(|be| band_excess > be + 1e-9) {
+        // Weighted band excess over the cells `axis` covers (all cells for None).
+        let excess = |cells: &[CellPrediction], axis: Option<FeelAxis>| -> f64 {
+            cells
+                .iter()
+                .filter(|p| axis.is_none_or(|a| a.weight(p.cell) > 0.0))
+                .filter_map(|p| Some(p.weight * p.target?.excess(p.predicted_ua)))
+                .sum()
+        };
+        let asked = FeelAxis::ALL.into_iter().filter(|&a| self.target.sliders.get(a).raw().abs() > 1e-9).map(Some);
+        if base.is_some_and(|b| std::iter::once(None).chain(asked).any(|axis| excess(&cells, axis) > excess(b, axis) + 1e-9)) {
             failed.push(Gate::Balance);
         }
         if self.repeats_undrivable(cand) {
@@ -256,7 +277,45 @@ impl<M: MechanicalModel> Solver<'_, M> {
         {
             failed.push(Gate::Countersteer);
         }
-        Evaluated { candidate: cand.to_vec(), cells, band_excess, pace, v_max_delta_kmh, clicks, failed }
+        Evaluated { candidate: cand.to_vec(), cells, band_excess, pace, time_saved, v_max_delta_kmh, clicks, failed }
+    }
+
+    /* Further pace just outside the band: a walk from the proposal over
+       candidates that fail no gate but Balance, ranked by time saved less
+       CHANGE_COST per click from the proposal (no DIM_COST: a hint shows how
+       much pace sits outside the band, not a sparse proposal).  */
+    fn pace_hint(&self, from: &Evaluated, base: &Evaluated) -> Option<PaceHint> {
+        let clicks = |e: &Evaluated| -> i32 { from.candidate.iter().zip(&e.candidate).map(|(a, b)| (a - b).abs()).sum() };
+        let gain = |e: &Evaluated| e.time_saved - CHANGE_COST * f64::from(clicks(e));
+        let mut seen: HashSet<Candidate> = HashSet::from([from.candidate.clone()]);
+        let mut current = from.clone();
+        for _ in 0..MAX_STEPS {
+            let best = self
+                .space
+                .neighbours(&current.candidate)
+                .into_iter()
+                .filter(|c| seen.insert(c.clone()))
+                .map(|c| self.evaluate(&c, Some(&base.cells)))
+                .filter(|e| e.failed.iter().all(|g| *g == Gate::Balance))
+                .max_by(|a, b| gain(a).total_cmp(&gain(b)));
+            match best {
+                Some(b) if gain(&b) > gain(&current) + 1e-9 => current = b,
+                _ => break,
+            }
+        }
+        let extra_time = current.time_saved - from.time_saved;
+        (current.failed == [Gate::Balance] && extra_time > HINT_MIN).then(|| PaceHint {
+            changes: self.changes(&from.candidate, &current.candidate),
+            extra_time,
+            leaves_band: current
+                .cells
+                .iter()
+                .filter_map(|p| {
+                    let t = p.target?;
+                    (t.excess(p.predicted_ua) > 0.0).then(|| (p.cell, p.predicted_ua - t.centre))
+                })
+                .collect(),
+        })
     }
 
     fn repeats_undrivable(&self, cand: &[i32]) -> bool {
@@ -341,23 +400,7 @@ impl<M: MechanicalModel> Solver<'_, M> {
         } else {
             Outcome::AlreadyBest
         };
-        let hint = all
-            .iter()
-            .filter(|e| e.failed == [Gate::Balance])
-            .max_by(|a, b| a.pace.total_cmp(&b.pace))
-            .filter(|e| e.pace - current.pace > HINT_MIN)
-            .map(|e| PaceHint {
-                changes: self.changes(&current.candidate, &e.candidate),
-                extra_time: e.pace - current.pace,
-                leaves_band: e
-                    .cells
-                    .iter()
-                    .filter_map(|p| {
-                        let t = p.target?;
-                        (t.excess(p.predicted_ua) > 0.0).then(|| (p.cell, p.predicted_ua - t.centre))
-                    })
-                    .collect(),
-            });
+        let hint = self.pace_hint(&current, &base);
         Solution {
             outcome,
             changes: self.changes(&base_idx, &current.candidate),

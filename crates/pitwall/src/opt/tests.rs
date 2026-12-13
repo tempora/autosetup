@@ -757,6 +757,7 @@ mod release_gate {
         let mut acting: BTreeMap<&str, usize> = BTreeMap::new();
         let mut planned = 0;
         let mut fast_softened = 0;
+        let mut hints = 0;
         let mut damper_candidates = 0;
         for ((_, layout), mut stints) in groups {
             stints.sort_by(|a, b| a.0.cmp(&b.0));
@@ -812,6 +813,11 @@ mod release_gate {
                 assert!(!moved_up(&toggles[2].1, kind), "{car} @ {layout}: stiffened {kind:?} with kerbs unstable");
             }
             for p in std::iter::once(&base).chain(toggles.iter().map(|t| &t.1)) {
+                // Hints rank on time saved: TC changes neither grip nor drag, so it never appears.
+                for c in p.solution.hint.iter().flat_map(|h| &h.changes) {
+                    assert!(!matches!(c.kind, DimKind::TcMap | DimKind::TcCut | DimKind::TcSlip), "{car} @ {layout}: hint lists {:?}", c.kind);
+                }
+                hints += usize::from(p.solution.hint.is_some());
                 for r in p.rules.iter().filter(|r| r.rule == Rule::TyrePressure) {
                     assert!(r.to < r.from, "{car} @ {layout}: tyre pressure raised");
                 }
@@ -886,6 +892,7 @@ mod release_gate {
         }
         println!("\n{planned} stints planned; slider changed the proposal: {acting:?}; unflagged fast-damper softening on {fast_softened}");
         assert!(damper_candidates > 0, "the damper block evaluated nothing");
+        assert!(hints > 0, "no proposal gave a pace hint to check");
         assert!(planned > 0, "no flying stint to plan");
         assert!(acting.values().any(|&n| n > 0), "no slider ever changed a proposal: the planner is degenerate");
     }
