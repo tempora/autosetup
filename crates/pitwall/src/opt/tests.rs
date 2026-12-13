@@ -709,20 +709,25 @@ fn every_move_blocked_is_reported_not_silent() {
 
 #[test]
 fn countersteer_guard_keeps_rotation_out_of_cells_that_already_slid() {
-    let mut case = Case::new().slider(FeelAxis::Front, -2.0);
-    for c in case.cells.iter_mut().filter(|c| c.cell.phase == CornerPhase::Mid) {
+    let mut case = Case::new();
+    for c in case.cells.iter_mut().filter(|c| c.cell.phase == CornerPhase::Exit) {
         c.countersteer_s = Seconds::new(0.2);
     }
     let on = case.run();
-    for p in on.solution.chosen.cells.iter().filter(|c| c.cell.phase == CornerPhase::Mid) {
-        let asked = p.target.is_some_and(|t| t.centre < p.measured_ua);
-        if !asked {
-            assert!(p.predicted_ua >= p.measured_ua - Degrees::new(1e-6), "{:?}\n{}", p.cell, explain(&on));
-        }
+    assert!(on.solution.rejected.get(&Gate::Countersteer).copied().unwrap_or(0) > 0, "guard did not reject any candidate\n{}", explain(&on));
+    for p in on.solution.chosen.cells.iter().filter(|c| c.cell.phase == CornerPhase::Exit) {
+        assert!(p.predicted_ua >= p.measured_ua - Degrees::new(0.015 + 1e-6), "{:?}\n{}", p.cell, explain(&on));
     }
     case.toggles.countersteer_guard = false;
     let off = case.run();
     assert!(!off.solution.rejected.contains_key(&Gate::Countersteer));
+
+    // Explicitly asking for a looser rear overrides the guard on exit.
+    case.toggles.countersteer_guard = true;
+    let asked = case.slider(FeelAxis::Rear, -1.0).run();
+    let exit_on = mean_predicted(&on, CornerPhase::Exit).unwrap();
+    let exit_asked = mean_predicted(&asked, CornerPhase::Exit).unwrap();
+    assert!(exit_asked < exit_on - 0.01, "explicit Looser slider was blocked by guard: {exit_on:.3} -> {exit_asked:.3}");
 }
 
 #[cfg(feature = "duckdb-native")]

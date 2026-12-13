@@ -171,10 +171,23 @@ pub fn explain_with(p: &Proposal, label: &Labeller) -> Why {
     };
 
     for pred in &s.base.cells {
+        let word = match pred.target {
+            Some(t) => {
+                let diff = (pred.measured_ua - t.centre).raw();
+                if diff.abs() <= t.tolerance.raw() {
+                    "on target"
+                } else if diff > 0.0 {
+                    "understeer"
+                } else {
+                    "oversteer"
+                }
+            }
+            None => balance_word(pred.measured_ua),
+        };
         let line = format!(
             "{}: {} ({:+.2}°), {:.2} g",
             capitalise(&place(pred.cell)),
-            balance_word(pred.measured_ua),
+            word,
             pred.measured_ua.raw(),
             pred.measured_lat.raw()
         );

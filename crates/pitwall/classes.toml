@@ -44,23 +44,24 @@ third_packers_lo = 0.05
 max_platform_changes = 1
 
 # Fast-neutral balance window centres, road-wheel degrees of understeer angle
-# (ua = delta - L*r/v = alpha_f - alpha_r) as [low speed, high speed].  Near
-# zero (+0.15 to +0.25 deg) represents balanced front/rear slip with a small
-# stability margin.  The half-width is feel_tolerance_deg.  Braking has none:
-# it stays anchored on the stint as driven.
+# (ua = delta - L*r/v = alpha_f - alpha_r) as [low speed, high speed],
+# calibrated to real LMU telemetry after the apex overdrive filter and per-car
+# wheelbases.  GT3 slicks and compliance sit ~0.35-0.60 deg higher than
+# prototypes at neutral balance.  The half-width is feel_tolerance_deg.
+# Braking has none: it stays anchored on the stint as driven.
 [default.fast_neutral]
-entry = [0.15, 0.15]
-mid = [0.25, 0.20]
-exit = [0.20, 0.15]
+entry = [0.40, 0.40]
+mid = [0.55, 0.55]
+exit = [0.45, 0.45]
 
 [GT3]
 wheelbase_m = 2.65
 front_rh_at_min = true
 
 [GT3.fast_neutral]
-entry = [0.15, 0.15]
-mid = [0.25, 0.20]
-exit = [0.20, 0.15]
+entry = [0.45, 0.45]
+mid = [0.55, 0.60]
+exit = [0.45, 0.50]
 
 [LMP2]
 wheelbase_m = 3.00
@@ -72,9 +73,9 @@ brake_temp_rear = [400.0, 1000.0]
 brake_pressure_pct = [90.0, 94.0]
 
 [LMP2.fast_neutral]
-entry = [0.10, 0.15]
-mid = [0.20, 0.15]
-exit = [0.15, 0.15]
+entry = [0.20, 0.20]
+mid = [0.35, 0.20]
+exit = [0.25, 0.15]
 
 [LMP2_ELMS]
 damper_knee_mm_s = 40.0
@@ -96,6 +97,6 @@ brake_temp_rear = [300.0, 1000.0]
 brake_pressure_pct = [93.0, 100.0]
 
 [Hyper.fast_neutral]
-entry = [0.10, 0.15]
-mid = [0.20, 0.15]
-exit = [0.15, 0.15]
+entry = [0.15, 0.28]
+mid = [0.40, 0.33]
+exit = [0.15, 0.30]

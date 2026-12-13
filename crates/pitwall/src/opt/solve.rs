@@ -269,7 +269,10 @@ impl<M: MechanicalModel> Solver<'_, M> {
         }
         if self.toggles.countersteer_guard
             && cells.iter().any(|p| {
-                let asked_rotation = p.target.is_some_and(|t| t.centre < p.measured_ua);
+                // Only an explicit driver feel-slider nudge toward rotation overrides
+                // the guard; a default fast-neutral target below measured_ua must not.
+                let slider_shift: f64 = FeelAxis::ALL.iter().map(|&a| a.weight(p.cell) * self.target.sliders.get(a).raw()).sum();
+                let asked_rotation = slider_shift < -1e-9;
                 p.countersteer_s > COUNTERSTEER_S_PER_PASS
                     && !asked_rotation
                     && p.predicted_ua < p.measured_ua - Degrees::new(COUNTERSTEER_MARGIN_DEG)
@@ -287,6 +290,11 @@ impl<M: MechanicalModel> Solver<'_, M> {
     fn pace_hint(&self, from: &Evaluated, base: &Evaluated) -> Option<PaceHint> {
         let clicks = |e: &Evaluated| -> i32 { from.candidate.iter().zip(&e.candidate).map(|(a, b)| (a - b).abs()).sum() };
         let gain = |e: &Evaluated| e.time_saved - CHANGE_COST * f64::from(clicks(e));
+        let tc_unchanged = |c: &[i32]| {
+            self.space.dims.iter().enumerate().all(|(i, d)| {
+                !matches!(d.kind, DimKind::TcMap | DimKind::TcCut | DimKind::TcSlip) || c[i] == from.candidate[i]
+            })
+        };
         let mut seen: HashSet<Candidate> = HashSet::from([from.candidate.clone()]);
         let mut current = from.clone();
         for _ in 0..MAX_STEPS {
@@ -294,7 +302,7 @@ impl<M: MechanicalModel> Solver<'_, M> {
                 .space
                 .neighbours(&current.candidate)
                 .into_iter()
-                .filter(|c| seen.insert(c.clone()))
+                .filter(|c| tc_unchanged(c) && seen.insert(c.clone()))
                 .map(|c| self.evaluate(&c, Some(&base.cells)))
                 .filter(|e| e.failed.iter().all(|g| *g == Gate::Balance))
                 .max_by(|a, b| gain(a).total_cmp(&gain(b)));

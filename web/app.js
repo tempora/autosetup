@@ -114,7 +114,7 @@ async function loadHome() {
  if (!live.length) { cont.className = "body contbody solo"; cont.replaceChildren(el("div", {class: "empty"}, t("home.start"))); }
  else {
   const last = live[0], lw = when(last.recorded_at), who = el("div", {class: "who"}), top = el("div"), car = el("div", {class: "car"}), best = el("div", {class: "best"});
-  car.append(el("span", {}, last.car_name), el("span", {class: "cls"}, className(last.car_class)));
+  car.append(el("span", {}, last.model || last.car_name), el("span", {class: "cls"}, className(last.car_class)));
   best.append(el("b", {}, fmtLap(last.best)), el("span", {}, t("home.best", {date: lw.d})));
   top.append(el("div", {class: "trk"}, shortTrack(last.track)), car, best);
   const acts = el("div", {class: "acts"}), a1 = el("button", {type: "button", class: "btn p"}), a2 = el("button", {type: "button", class: "btn s"});
@@ -136,7 +136,7 @@ async function loadHome() {
  for (const s of live) {
   const k = s.car_name + "|" + s.track; if (seen.has(k)) continue; seen.add(k); if (seen.size > 6) break;
   const r = el("button", {type: "button", class: "rr", "data-tip": t("tip.openanalysis")}), car = el("span", {class: "s"});
-  car.append(el("span", {}, s.car_name), el("span", {class: "cls"}, className(s.car_class)));
+  car.append(el("span", {}, s.model || s.car_name), el("span", {class: "cls"}, className(s.car_class)));
   r.append(el("span", {class: "t"}, shortTrack(s.track)), car, el("span", {class: "b"}, fmtLap(s.best)), el("span", {class: "d"}, when(s.recorded_at).d), el("span", {class: "arr"}));
   r.onclick = async () => { await openSession(s.id, true); show("lap"); };
   rows.push(r);
