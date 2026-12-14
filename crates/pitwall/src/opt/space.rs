@@ -194,6 +194,26 @@ impl KeyRange {
     }
 }
 
+// LMU brake balance steps rearward by 0.25% per click on GT3 racks (>45 clicks)
+// and ~0.45% per click on LMP2/Hypercar racks (<=45 clicks).
+#[inline]
+fn brake_bias_step(steps: i32) -> f64 {
+    if steps <= 45 { 0.0045 } else { 0.0025 }
+}
+
+// LMU diff preload steps are 1 Nm on fine GT3 racks (>100 clicks), 5 Nm on
+// coarse GT3/LMP2/Hypercar racks (10..=100 clicks), and ~20 Nm on short racks.
+#[inline]
+fn diff_preload_nm_step(steps: i32) -> f64 {
+    if steps > 100 {
+        1.0
+    } else if steps >= 10 {
+        5.0
+    } else {
+        20.0
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Dim {
     pub kind: DimKind,
@@ -321,13 +341,12 @@ impl Space {
                 }
                 DimKind::BrakeBias if v != d.base => {
                     if let Some(f) = mv.brake_bias_front.as_mut() {
-                        // LMU brake balance steps ~0.25% rearward per index increase.
-                        *f = (*f - 0.0025 * f64::from(v - d.base)).clamp(0.30, 0.75);
+                        *f = (*f - brake_bias_step(r0.hi - r0.min) * f64::from(v - d.base)).clamp(0.30, 0.75);
                     }
                 }
                 DimKind::DiffPreload if v != d.base => {
                     if let Some(nm) = mv.diff_preload_nm.as_mut() {
-                        *nm = (*nm + 10.0 * f64::from(v - d.base)).max(0.0);
+                        *nm = (*nm + diff_preload_nm_step(r0.hi - r0.min) * f64::from(v - d.base)).max(0.0);
                     }
                 }
                 _ => {}

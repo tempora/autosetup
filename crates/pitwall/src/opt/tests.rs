@@ -1342,3 +1342,85 @@ fn toe_stays_untouched_when_primary_chassis_levers_resolve_balance() {
         explain(&p)
     );
 }
+
+#[test]
+fn fine_diff_preload_and_brake_bias_racks_use_physical_step_sizes() {
+    let porsche = with_tyres_and_brakes(&[
+        ("VM_REAR_WING", param(0, 7, 5)),
+        ("WM_RIDEHEIGHT-W_FL", param(0, 31, 0)),
+        ("WM_RIDEHEIGHT-W_FR", param(0, 31, 0)),
+        ("WM_RIDEHEIGHT-W_RL", param(0, 51, 35)),
+        ("WM_RIDEHEIGHT-W_RR", param(0, 51, 35)),
+        ("VM_FRONT_ANTISWAY", param(0, 8, 6)),
+        ("VM_REAR_ANTISWAY", param(0, 8, 1)),
+        ("WM_SPRING-W_FL", param(0, 15, 7)),
+        ("WM_SPRING-W_FR", param(0, 15, 7)),
+        ("WM_SPRING-W_RL", param(0, 15, 1)),
+        ("WM_SPRING-W_RR", param(0, 15, 1)),
+        (
+            "VM_DIFF_PRELOAD",
+            r#"{"available": true, "minValue": 0, "maxValue": 271, "value": 134, "stringValue": "184 Nm"}"#.to_string(),
+        ),
+        (
+            "VM_BRAKE_BALANCE",
+            r#"{"available": true, "minValue": 0, "maxValue": 57, "value": 34, "stringValue": "48.5:51.5"}"#.to_string(),
+        ),
+    ]);
+    let space = crate::opt::space::Space::new(&porsche, CarClass::Gt3, &BTreeSet::new());
+    let base = space.base();
+    let base_mv = space.mechanical(&base);
+    let idx = |kind: DimKind| space.dims.iter().position(|d| d.kind == kind).unwrap();
+
+    let mut diff_up = base.clone();
+    diff_up[idx(DimKind::DiffPreload)] += 1;
+    let diff_mv = space.mechanical(&diff_up);
+    assert!(
+        (diff_mv.diff_preload_nm.unwrap() - base_mv.diff_preload_nm.unwrap() - 1.0).abs() < 1e-9,
+        "271-click Porsche diff rack should step 1 Nm/click, got {:?}",
+        diff_mv.diff_preload_nm
+    );
+
+    let mut bb_up = base.clone();
+    bb_up[idx(DimKind::BrakeBias)] += 1;
+    let bb_mv = space.mechanical(&bb_up);
+    assert!(
+        (base_mv.brake_bias_front.unwrap() - bb_mv.brake_bias_front.unwrap() - 0.0025).abs() < 1e-9,
+        "57-click GT3 brake bias rack should step 0.25%/click, got {:?}",
+        bb_mv.brake_bias_front
+    );
+
+    // 1 Nm on Porsche preload must stay a tiny perturbation (< 0.01 deg), well below 1 click of ARB.
+    let model = QssModel::new(VehicleParams::gt3_baseline());
+    let mid = CornerState::steady(MetersPerSec::from_kmh(120.0), CornerPhase::Mid);
+    let diff_dua = (model.evaluate(&diff_mv, mid).understeer - model.evaluate(&base_mv, mid).understeer).raw().abs();
+    let mut arb_up = base.clone();
+    arb_up[idx(DimKind::ArbFront)] += 1;
+    let arb_dua = (model.evaluate(&space.mechanical(&arb_up), mid).understeer - model.evaluate(&base_mv, mid).understeer)
+        .raw()
+        .abs();
+    assert!(
+        diff_dua < 0.01 && diff_dua * 2.0 < arb_dua,
+        "1 Nm Porsche diff click inflated: diff_dua={diff_dua:.4} deg vs arb_dua={arb_dua:.4} deg"
+    );
+
+    // Coarse 41-click diff rack steps 5 Nm/click; 45-click Hyper brake rack steps 0.45%/click.
+    let coarse = with_tyres_and_brakes(&[
+        (
+            "VM_DIFF_PRELOAD",
+            r#"{"available": true, "minValue": 0, "maxValue": 41, "value": 12, "stringValue": "60 Nm"}"#.to_string(),
+        ),
+        (
+            "VM_BRAKE_BALANCE",
+            r#"{"available": true, "minValue": 0, "maxValue": 45, "value": 13, "stringValue": "54.1:45.9"}"#.to_string(),
+        ),
+    ]);
+    let cspace = crate::opt::space::Space::new(&coarse, CarClass::Hyper, &BTreeSet::new());
+    let cbase = cspace.base();
+    let cbase_mv = cspace.mechanical(&cbase);
+    let mut cdiff = cbase.clone();
+    cdiff[cspace.dims.iter().position(|d| d.kind == DimKind::DiffPreload).unwrap()] += 1;
+    assert!((cspace.mechanical(&cdiff).diff_preload_nm.unwrap() - cbase_mv.diff_preload_nm.unwrap() - 5.0).abs() < 1e-9);
+    let mut cbb = cbase.clone();
+    cbb[cspace.dims.iter().position(|d| d.kind == DimKind::BrakeBias).unwrap()] += 1;
+    assert!((cbase_mv.brake_bias_front.unwrap() - cspace.mechanical(&cbb).brake_bias_front.unwrap() - 0.0045).abs() < 1e-9);
+}
