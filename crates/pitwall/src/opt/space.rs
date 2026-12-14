@@ -100,6 +100,7 @@ impl DimKind {
     pub const fn reach(self) -> i32 {
         match self {
             Self::FrontWing
+            | Self::RearWing
             | Self::ArbFront
             | Self::ArbRear
             | Self::SpringFront
@@ -111,8 +112,7 @@ impl DimKind {
             | Self::TcMap
             | Self::TcCut
             | Self::TcSlip => 1,
-            Self::RearWing
-            | Self::RideHeightFront
+            Self::RideHeightFront
             | Self::RideHeightRear
             | Self::SlowBumpFront
             | Self::SlowBumpRear
@@ -396,6 +396,24 @@ impl Space {
             let orig = buf[i];
             buf[i] = self.dims[i].clamp(orig + s);
             f(&buf[..n]);
+            // Fine racks (brake bias, diff preload, ride height) need multi-click
+            // single-dim jumps so a 1-click step does not lose to DIM_COST.
+            let reach = self.dims[i].reach();
+            if reach >= 2 {
+                let half = reach / 2;
+                if half >= 2 {
+                    let mid = self.dims[i].clamp(orig + s * half);
+                    if mid != buf[i] && mid != orig {
+                        buf[i] = mid;
+                        f(&buf[..n]);
+                    }
+                }
+                let full = self.dims[i].clamp(orig + s * reach);
+                if full != buf[i] && full != orig {
+                    buf[i] = full;
+                    f(&buf[..n]);
+                }
+            }
             buf[i] = orig;
         }
         for a in 0..n_singles {

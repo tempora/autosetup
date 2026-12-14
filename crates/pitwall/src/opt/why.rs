@@ -197,7 +197,14 @@ pub fn change_reason(c: &Change) -> String {
         return match c.kind {
             DimKind::FrontWing => format!("adds front downforce to trim understeer in {band}"),
             DimKind::RearWing => format!("cuts drag and trims understeer in {band}"),
-            DimKind::RideHeightFront | DimKind::RideHeightRear => format!("shifts aero balance forward to help turn-in in {band}"),
+            DimKind::RideHeightFront | DimKind::RideHeightRear => {
+                let more_rake = matches!((c.kind, up), (DimKind::RideHeightRear, true) | (DimKind::RideHeightFront, false));
+                if more_rake {
+                    format!("shifts aero balance forward to help turn-in in {band}")
+                } else {
+                    format!("helps the car rotate in {band}")
+                }
+            }
             DimKind::ArbFront => format!("lets the front bite harder {where_}"),
             DimKind::ArbRear => format!("helps the car rotate {where_}"),
             DimKind::SpringFront => format!("softens the nose for more grip {where_}"),
@@ -220,7 +227,14 @@ pub fn change_reason(c: &Change) -> String {
         return match c.kind {
             DimKind::FrontWing => format!("calms the front end in {band}"),
             DimKind::RearWing => format!("adds rear downforce for stability in {band}"),
-            DimKind::RideHeightFront | DimKind::RideHeightRear => format!("shifts aero balance rearward for stability in {band}"),
+            DimKind::RideHeightFront | DimKind::RideHeightRear => {
+                let less_rake = matches!((c.kind, up), (DimKind::RideHeightRear, false) | (DimKind::RideHeightFront, true));
+                if less_rake {
+                    format!("shifts aero balance rearward for stability in {band}")
+                } else {
+                    format!("adds suspension travel for stability in {band}")
+                }
+            }
             DimKind::ArbFront => format!("calms front response {where_}"),
             DimKind::ArbRear => format!("gives the rear more grip {where_}"),
             DimKind::SpringFront => format!("supports the nose better {where_}"),
@@ -433,7 +447,7 @@ pub fn explain_with(p: &Proposal, label: &Labeller) -> Why {
         why.effect.push(format!("Up to +{peak_dv:.1} km/h more corner speed with the same balance."));
     }
     if let Some(dv) = s.chosen.v_max_delta_kmh {
-        if dv.abs() >= 0.3 {
+        if dv.abs() >= 0.15 {
             why.effect.push(format!("Top speed: {dv:+.1} km/h on the straights."));
         }
     }

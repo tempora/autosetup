@@ -293,13 +293,15 @@ fn default_fast_neutral_fixes_understeer_and_drops_rear_wing() {
 #[test]
 fn straight_line_aero_drag_predicts_top_speed_gain_and_weights_by_straight_time() {
     let mut spa = Case::new();
+    spa.setup.set_value("WM_RIDEHEIGHT-W_FL", 0);
+    spa.setup.set_value("WM_RIDEHEIGHT-W_FR", 0);
     spa.summary.flying_laps = 3;
     spa.summary.v_max_ms = Some(74.0); // ~266 km/h
     spa.summary.straight_time_s = Some(65.0);
     let p_spa = spa.run();
     let dv = p_spa.solution.chosen.v_max_delta_kmh.expect("v_max_delta_kmh should be populated");
-    // A 2-click GT3 wing drop yields ~0.5-0.8 km/h at 266 km/h on calibrated drag.
-    assert!(dv > 0.3, "dropping rear wing on a high-straight track must predict higher top speed, got {dv:+.2} km/h");
+    // A 1-click GT3 wing drop yields ~0.2-0.4 km/h at 266 km/h on calibrated drag.
+    assert!(dv > 0.15, "dropping rear wing on a high-straight track must predict higher top speed, got {dv:+.2} km/h");
     assert!(explain(&p_spa).effect.iter().any(|l| l.starts_with("Top speed:")), "Why? should report top speed delta");
 }
 
@@ -1520,10 +1522,123 @@ fn heavy_front_bumpstop_contact_blocks_softening_front_springs_and_caps_proposal
         explain(&p)
     );
     assert!(
-        p.solution.changes.len() <= 5,
+        p.solution.changes.len() <= 4,
         "proposal changed too many settings at once ({}): {:?}\n{}",
         p.solution.changes.len(),
         p.solution.changes,
         explain(&p)
+    );
+}
+
+#[test]
+fn understeer_softens_front_arb_before_stiffening_rear_arb_and_protects_rear_limited_exits() {
+    let mut case = Case::new();
+    case.setup.set_value("VM_FRONT_ANTISWAY", 8);
+    case.setup.set_value("VM_REAR_ANTISWAY", 2);
+    for c in &mut case.cells {
+        if c.cell.phase == CornerPhase::Exit && c.cell.band == SpeedBand::Low {
+            // High kinematic ua while TC & yaw overshoot show the rear is actually traction-limited.
+            c.ua = Degrees::new(0.95);
+            c.yaw_overshoot_s = Seconds::new(0.12);
+            c.tc_s = Seconds::new(0.38);
+            c.countersteer_s = Seconds::new(0.045);
+        }
+    }
+    let p = case.run();
+    let out = p.setup_from(&case.setup);
+    assert!(
+        out.params["VM_REAR_ANTISWAY"].value <= 2,
+        "stiffened rear ARB despite softenable front ARB and rear-limited exit: 2 -> {}\n{}",
+        out.params["VM_REAR_ANTISWAY"].value,
+        explain(&p)
+    );
+    assert!(
+        out.params["WM_SPRING-W_RL"].value <= 5,
+        "stiffened rear spring despite rear-limited exit: 5 -> {}\n{}",
+        out.params["WM_SPRING-W_RL"].value,
+        explain(&p)
+    );
+    assert!(
+        out.params["VM_FRONT_ANTISWAY"].value < 8,
+        "expected front ARB to soften for understeer instead of stiffening rear: 8 -> {}\n{}",
+        out.params["VM_FRONT_ANTISWAY"].value,
+        explain(&p)
+    );
+    assert!(
+        (out.params["VM_REAR_WING"].value - 5).abs() <= 1,
+        "rear wing stepped more than 1 click in one proposal: 5 -> {}\n{}",
+        out.params["VM_REAR_WING"].value,
+        explain(&p)
+    );
+}
+
+#[test]
+fn rear_bumpstops_never_invert_ride_height_and_block_lowering_on_stops() {
+    // Physics direction check: raising rear ride height must trim understeer even when
+    // the rear sits heavily on its corner bumpstop wall.
+    let model = QssModel::new(VehicleParams::gt3_baseline());
+    let base_mv = MechanicalSetup {
+        ride_height: Axle::new(0.0, 0.3),
+        ride_height_mm: Axle::new(Some(50.0), Some(68.0)),
+        ..MechanicalSetup::default()
+    };
+    let higher_rear = MechanicalSetup {
+        ride_height: Axle::new(0.0, 0.35),
+        ride_height_mm: Axle::new(Some(50.0), Some(70.0)),
+        ..base_mv
+    };
+    let state = CornerState {
+        bumpstop_share: Axle::new(0.03, 0.55),
+        travel: Axle::new(
+            None,
+            Some(CellTravel { headroom_mm: [-1.5, -0.5, 0.5, 1.5, 2.5], dyn_mm: 14.0, wall_detected: true }),
+        ),
+        ..CornerState::steady(MetersPerSec::from_kmh(160.0), CornerPhase::Mid)
+    }
+    .anchored_on(&base_mv);
+    let p_base = model.evaluate(&base_mv, state);
+    let p_high = model.evaluate(&higher_rear, state);
+    assert!(
+        p_high.understeer < p_base.understeer,
+        "raising rear ride height inverted into more understeer ({:.4} -> {:.4} deg)",
+        p_base.understeer.raw(),
+        p_high.understeer.raw()
+    );
+
+    // Understeering GT3 riding rear bumpstops: solver must raise rear ride height, never lower it.
+    let mut us_case = Case::new();
+    us_case.setup.set_value("WM_RIDEHEIGHT-W_FL", 0);
+    us_case.setup.set_value("WM_RIDEHEIGHT-W_FR", 0);
+    us_case.summary.corner_bumpstop = Axle::new(0.03, 0.32);
+    for c in &mut us_case.cells {
+        if c.cell.phase != CornerPhase::Braking {
+            c.rear_bumpstop_s = Seconds::new(0.60 * (c.time_s.raw() / c.passes as f64));
+            c.travel.rear = Some(CellTravel { headroom_mm: [-1.5, -0.5, 0.5, 1.5, 2.5], dyn_mm: 14.0, wall_detected: true });
+        }
+    }
+    let p_us = us_case.run();
+    let out_us = p_us.setup_from(&us_case.setup);
+    assert!(
+        out_us.params["WM_RIDEHEIGHT-W_RL"].value > 8,
+        "expected understeer on rear bumpstops to raise rear ride height: 8 -> {}\n{}",
+        out_us.params["WM_RIDEHEIGHT-W_RL"].value,
+        explain(&p_us)
+    );
+
+    // Oversteering GT3 already riding rear bumpstops: guard must still forbid lowering rear ride height.
+    let mut os_case = us_case;
+    for c in &mut os_case.cells {
+        if c.cell.phase != CornerPhase::Braking {
+            c.ua = Degrees::new(-0.60);
+            c.front_push_s = Seconds::ZERO;
+        }
+    }
+    let p_os = os_case.run();
+    let out_os = p_os.setup_from(&os_case.setup);
+    assert!(
+        out_os.params["WM_RIDEHEIGHT-W_RL"].value >= 8,
+        "lowered rear ride height while riding rear bumpstops: 8 -> {}\n{}",
+        out_os.params["WM_RIDEHEIGHT-W_RL"].value,
+        explain(&p_os)
     );
 }

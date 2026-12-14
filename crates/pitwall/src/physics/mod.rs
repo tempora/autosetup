@@ -68,11 +68,6 @@ const SPRING_TRAVEL_BETA: f64 = 0.20;
 const SPRING_SPAN_BETA: f64 = 0.30;
 const RIDE_HEIGHT_WALL_GAIN: f64 = 0.65;
 const BUMPSTOP_FREE_MARGIN_MM: f64 = 18.0;
-// Corner bumpstop wall contact above BUMPSTOP_FREE_SHARE adds nonlinear roll
-// stiffness on that axle (shifting LLTD toward it) and degrades bump grip.
-const BUMPSTOP_FREE_SHARE: f64 = 0.15;
-const BUMPSTOP_ROLL_K: f64 = 2.0;
-const BUMPSTOP_GRIP_LOSS_G: f64 = 0.12;
 // Loaded rear tyre radius converting diff torque (Nm) into contact-patch force.
 const TYRE_RADIUS_M: f64 = 0.34;
 
@@ -647,10 +642,6 @@ impl QssModel {
     }
 
     pub fn lltd(&self, setup: &MechanicalSetup) -> f64 {
-        self.lltd_with_bumpstops(setup, Axle::new(0.0, 0.0))
-    }
-
-    fn lltd_with_bumpstops(&self, setup: &MechanicalSetup, bumpstop: Axle<f64>) -> f64 {
         let p = &self.params;
         let k_spring = Axle::new(
             self.spring_stiffness(p.spring_roll_range.front, setup.spring.front, setup.spring_n_mm.front),
@@ -665,13 +656,9 @@ impl QssModel {
         } else {
             Axle::new(0.0, 0.0)
         };
-        let k_bs = Axle::new(
-            BUMPSTOP_ROLL_K * (bumpstop.front - BUMPSTOP_FREE_SHARE).max(0.0),
-            BUMPSTOP_ROLL_K * (bumpstop.rear - BUMPSTOP_FREE_SHARE).max(0.0),
-        );
         let mut share = Axle::new(
-            k_spring.front + k_arb.front + k_pkr.front + k_bs.front,
-            k_spring.rear + k_arb.rear + k_pkr.rear + k_bs.rear,
+            k_spring.front + k_arb.front + k_pkr.front,
+            k_spring.rear + k_arb.rear + k_pkr.rear,
         )
         .front_share();
         if self.terms.mech_rake {
@@ -935,8 +922,7 @@ impl MechanicalModel for QssModel {
 
         let fz_front_static_aero = (weight * p.static_front_weight + downforce * aero_front).max(0.0);
         let fz_rear_static_aero = (weight * (1.0 - p.static_front_weight) + downforce * (1.0 - aero_front)).max(0.0);
-        let bumpstop = self.bumpstop_engagement(setup, state);
-        let lltd_front = self.lltd_with_bumpstops(setup, bumpstop);
+        let lltd_front = self.lltd(setup);
         let combined = self.terms.friction_circle && state.phase != CornerPhase::Braking;
         let fy_rear_demand = (1.0 - p.static_front_weight) * weight * ALAT_TRAC_COUPLING * state.a_lat.raw().max(0.0);
 
@@ -1002,9 +988,7 @@ impl MechanicalModel for QssModel {
         };
         let toe_scrub = TOE_SCRUB_G
             * ((setup.toe.front - 0.5).powi(2) + (setup.toe.rear - 0.5).powi(2));
-        let bumpstop_loss = BUMPSTOP_GRIP_LOSS_G
-            * ((bumpstop.front - BUMPSTOP_FREE_SHARE).max(0.0) + (bumpstop.rear - BUMPSTOP_FREE_SHARE).max(0.0));
-        let max_lat_g = Gs::new((ay_g + fast_bump_grip - toe_scrub - bumpstop_loss).max(0.0));
+        let max_lat_g = Gs::new((ay_g + fast_bump_grip - toe_scrub).max(0.0));
 
         // Evaluate exit traction on static + aero vertical loads rather than
         // circularly feeding noisy measured a_lon back into rear vertical load.

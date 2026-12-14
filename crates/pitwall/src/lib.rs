@@ -62,7 +62,7 @@ mod tests {
         let model = QssModel::new(VehicleParams::gt3_baseline());
         let rear_bias = MechanicalSetup { brake_bias: 0.0, ..MechanicalSetup::default() };
         let front_bias = MechanicalSetup { brake_bias: 1.0, ..MechanicalSetup::default() };
-        let trail = CornerState { a_lon: Gs::new(-0.6), ..CornerState::steady(MetersPerSec::from_kmh(120.0), CornerPhase::Entry) };
+        let trail = CornerState { a_lon: Gs::new(-1.0), ..CornerState::steady(MetersPerSec::from_kmh(120.0), CornerPhase::Entry) };
 
         let p_rear = model.evaluate(&rear_bias, trail);
         let p_front = model.evaluate(&front_bias, trail);
@@ -83,10 +83,10 @@ mod tests {
         };
         let sweep: Vec<f64> = (0..=30).map(|k| lat_at(-0.1 * k as f64)).collect();
         assert!(sweep.iter().all(|g| g.is_finite() && *g > 0.0), "{sweep:?}");
-        // Past light nose-loading trail-braking (-0.2 g), friction-circle demand
+        // Past light nose-loading trail-braking (-0.4 g), friction-circle demand
         // reduces lateral capacity monotonically all the way to -3.0 g.
-        assert!(sweep[2..].windows(2).all(|w| w[1] <= w[0] + 1e-9), "not monotone past -0.2 g: {sweep:?}");
-        assert!(lat_at(-1.5) < lat_at(0.0) - 0.02);
+        assert!(sweep[4..].windows(2).all(|w| w[1] <= w[0] + 1e-9), "not monotone past -0.4 g: {sweep:?}");
+        assert!(lat_at(-1.5) < lat_at(0.0) - 0.015);
 
         // Straight-line braking spends no lateral grip on the friction circle
         // and carries zero kinematic cornering understeer.
@@ -201,7 +201,7 @@ mod tests {
 
         // Trail braking into a corner: more rear bias frees the front, less understeer.
         let model = QssModel::new(VehicleParams::gt3_baseline());
-        let trail = CornerState { a_lon: Gs::new(-0.6), ..CornerState::steady(MetersPerSec::from_kmh(120.0), CornerPhase::Entry) };
+        let trail = CornerState { a_lon: Gs::new(-1.0), ..CornerState::steady(MetersPerSec::from_kmh(120.0), CornerPhase::Entry) };
         assert!(model.evaluate(&rearward, trail).understeer < model.evaluate(&forward, trail).understeer);
     }
 

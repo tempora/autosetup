@@ -63,8 +63,10 @@ const STRAIGHT_V_EFF: f64 = 0.55;
 // raising TC carries a real power-cut cost instead of acting as a free crutch.
 const TC_EXIT_PACE_COST: f64 = 0.04;
 // Maximum distinct settings moved in a single proposal so the solver makes
-// focused, track-testable steps rather than changing 10+ levers at once.
-const MAX_PROPOSAL_DIMS: usize = 5;
+// gentle, track-testable steps rather than over-shooting into oversteer.
+const MAX_PROPOSAL_DIMS: usize = 4;
+// Extra dim allowance when the driver moves multiple opposing feel sliders.
+const MAX_MULTI_SLIDER_DIMS: usize = 5;
 const MAX_STEPS: usize = 25;
 pub const HINT_MIN: f64 = 0.003;
 pub const COUNTERSTEER_S_PER_PASS: f64 = 0.05;
@@ -291,12 +293,27 @@ struct SolveCtx {
     undrivable_steps: Vec<Option<i32>>,
     tc_mask: u32,
     toe_mask: u32,
-    rear_arb_idx: Option<usize>,
-    forbid_stiff_rear_arb: bool,
+    rear_roll_mask: u32,
+    prefer_front_arb_soften: bool,
+    forbid_stiff_rear_roll: bool,
     front_spring_idx: Option<usize>,
     rear_spring_idx: Option<usize>,
+    front_rh_idx: Option<usize>,
+    rear_rh_idx: Option<usize>,
     front_on_stops: bool,
     rear_on_stops: bool,
+}
+
+impl SolveCtx {
+    #[inline]
+    fn violates_bumpstop_guard(&self, cand: &[i32]) -> bool {
+        (self.front_on_stops
+            && (self.front_spring_idx.is_some_and(|i| cand[i] < self.base_idx[i])
+                || self.front_rh_idx.is_some_and(|i| cand[i] < self.base_idx[i])))
+            || (self.rear_on_stops
+                && (self.rear_spring_idx.is_some_and(|i| cand[i] < self.base_idx[i])
+                    || self.rear_rh_idx.is_some_and(|i| cand[i] < self.base_idx[i])))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -307,6 +324,7 @@ struct FastEval {
     v_max_delta_kmh: Option<f64>,
     clicks: i32,
     failed_mask: u8,
+    cs_deficit: f64,
 }
 
 impl FastEval {
@@ -333,13 +351,19 @@ impl<M: MechanicalModel> Solver<'_, M> {
             .map(|c| {
                 let state = CornerState::of_cell(c).anchored_on(&driven_mv);
                 let p0 = self.model.evaluate(&driven_mv, state);
-                let mut axis_mask = 0u8;
                 let mut slider_shift = 0.0;
+                for &axis in &FeelAxis::ALL {
+                    slider_shift += axis.weight(c.cell) * self.target.sliders.get(axis).raw();
+                }
+                let mut axis_mask = 0u8;
                 for (k, &axis) in FeelAxis::ALL.iter().enumerate() {
                     let w = axis.weight(c.cell);
-                    if w > 0.0 {
+                    let v = self.target.sliders.get(axis).raw();
+                    // When opposing sliders overlap on a cell (e.g. Fast looser vs
+                    // Rear safer on Mid/High), only guard cells whose net shift
+                    // still agrees in sign with this axis's request.
+                    if w > 0.0 && (v.abs() <= 1e-9 || slider_shift * v > 1e-9) {
                         axis_mask |= 1 << k;
-                        slider_shift += w * self.target.sliders.get(axis).raw();
                     }
                 }
                 let asked_rotation = slider_shift < -1e-9;
@@ -347,6 +371,15 @@ impl<M: MechanicalModel> Solver<'_, M> {
                 let guard_countersteer = self.toggles.countersteer_guard
                     && c.countersteer_s.raw() > COUNTERSTEER_S_PER_PASS
                     && !asked_rotation;
+                // On corner exit, heavy yaw overshoot or TC wheelspin with negative
+                // limit bias means the rear is already traction/stability-limited even
+                // when kinematic ua reads high positive.
+                let exit_rear_limited = c.cell.phase == CornerPhase::Exit
+                    && self.toggles.countersteer_guard
+                    && !asked_rotation
+                    && (c.countersteer_s.raw() > 0.03
+                        || c.yaw_overshoot_s.raw() > 0.08
+                        || (c.limit_bias().raw() < -0.05 && c.tc_s.raw() > 0.20));
                 let mut target = self.target.get(c.cell).copied();
                 // Violent slides carry high ua variance and are downweighted by
                 // pooled_mean, so countersteer_s can be severe while ua still looks
@@ -357,6 +390,10 @@ impl<M: MechanicalModel> Solver<'_, M> {
                             + SLIDE_GAIN_DEG_PER_S * (c.countersteer_s.raw() - COUNTERSTEER_S_PER_PASS))
                             .min(SLIDE_MAX_DEG);
                         t.centre = Degrees::new(t.centre.raw().max(c.ua.raw() + t.tolerance.raw() + extra));
+                    }
+                } else if exit_rear_limited {
+                    if let Some(t) = target.as_mut() {
+                        t.centre = Degrees::new(t.centre.raw().max(c.ua.raw() - t.tolerance.raw()));
                     }
                 } else if c.cell.phase != CornerPhase::Braking
                     && c.front_push_s.raw() > FRONT_PUSH_S_PER_PASS
@@ -448,21 +485,45 @@ impl<M: MechanicalModel> Solver<'_, M> {
         };
         let mut tc_mask = 0u32;
         let mut toe_mask = 0u32;
-        let mut rear_arb_idx = None;
+        let mut rear_roll_mask = 0u32;
+        let mut front_arb_can_soften = false;
         let mut front_spring_idx = None;
         let mut rear_spring_idx = None;
+        let mut front_rh_idx = None;
+        let mut rear_rh_idx = None;
         for (i, d) in self.space.dims.iter().enumerate() {
             match d.kind {
                 DimKind::TcMap | DimKind::TcCut | DimKind::TcSlip => tc_mask |= 1 << i,
                 DimKind::ToeFront | DimKind::ToeRear => toe_mask |= 1 << i,
-                DimKind::ArbRear => rear_arb_idx = Some(i),
+                DimKind::ArbFront => front_arb_can_soften = d.base > d.lo,
+                DimKind::ArbRear => rear_roll_mask |= 1 << i,
                 DimKind::SpringFront => front_spring_idx = Some(i),
-                DimKind::SpringRear => rear_spring_idx = Some(i),
+                DimKind::SpringRear => {
+                    rear_spring_idx = Some(i);
+                    rear_roll_mask |= 1 << i;
+                }
+                DimKind::RideHeightFront => front_rh_idx = Some(i),
+                DimKind::RideHeightRear => rear_rh_idx = Some(i),
                 _ => {}
             }
         }
-        let forbid_stiff_rear_arb = self.target.sliders.rear.raw() > 1e-9
-            || cells.iter().any(|c| c.cell.phase == CornerPhase::Exit && c.guard_countersteer);
+        let exit_loose = self.cells.iter().filter(|c| c.passes >= MIN_SOLVER_PASSES).any(|c| {
+            c.cell.phase == CornerPhase::Exit
+                && (c.countersteer_s.raw() > 0.02
+                    || c.yaw_overshoot_s.raw() > 0.04
+                    || c.tc_s.raw() > 0.15
+                    || c.limit_bias().raw() < 0.05)
+        });
+        let asked_looser_rear = self.target.sliders.rear.raw() < -1e-9;
+        // Stiffening rear ARB/springs unloads the inside driven tyre on power and
+        // produces entry-push / exit-snap balance; block it whenever exits show
+        // rear-limit activity or the driver asked for a safer rear, and prefer
+        // softening front ARB first while it still has clicks left.
+        let forbid_stiff_rear_roll = self.target.sliders.rear.raw() > 1e-9
+            || (self.toggles.countersteer_guard
+                && !asked_looser_rear
+                && (exit_loose || cells.iter().any(|c| c.cell.phase == CornerPhase::Exit && c.guard_countersteer)));
+        let prefer_front_arb_soften = !asked_looser_rear && front_arb_can_soften;
         let front_on_stops = self.summary.corner_bumpstop.front >= 0.08
             || cells.iter().any(|c| c.state.bumpstop_share.front >= 0.25);
         let rear_on_stops = self.summary.corner_bumpstop.rear >= 0.08
@@ -479,16 +540,30 @@ impl<M: MechanicalModel> Solver<'_, M> {
             undrivable_steps,
             tc_mask,
             toe_mask,
-            rear_arb_idx,
-            forbid_stiff_rear_arb,
+            rear_roll_mask,
+            prefer_front_arb_soften,
+            forbid_stiff_rear_roll,
             front_spring_idx,
             rear_spring_idx,
+            front_rh_idx,
+            rear_rh_idx,
             front_on_stops,
             rear_on_stops,
         };
-        let (base_eval, base_axis) = self.eval_inner(&ctx, &ctx.base_idx, false);
+        let (base_eval, _) = self.eval_inner(&ctx, &ctx.base_idx, false);
+        let mut driven_axis = [0.0; 3];
+        for c in &ctx.cells {
+            if let Some(t) = c.target {
+                let wx = c.weight * t.excess(c.measured_ua);
+                for (k, acc) in driven_axis.iter_mut().enumerate() {
+                    if (c.axis_mask & (1 << k)) != 0 {
+                        *acc += wx;
+                    }
+                }
+            }
+        }
         ctx.base_excess_all = base_eval.band_excess;
-        ctx.base_excess_axis = base_axis;
+        ctx.base_excess_axis = driven_axis;
         ctx
     }
 
@@ -499,6 +574,7 @@ impl<M: MechanicalModel> Solver<'_, M> {
         let mut axis_excess = [0.0; 3];
         let mut corner_saved = 0.0;
         let mut countersteer_failed = false;
+        let mut cs_deficit = 0.0_f64;
         let check_axes = ctx.asked_axes_mask != 0;
 
         let tc_delta = (cand_mv.tc.map - ctx.driven_mv.tc.map)
@@ -534,9 +610,18 @@ impl<M: MechanicalModel> Solver<'_, M> {
             }
             if c.guard_countersteer && predicted_ua < c.measured_ua - Degrees::new(COUNTERSTEER_MARGIN_DEG) {
                 countersteer_failed = true;
+                let gap = (c.measured_ua - Degrees::new(COUNTERSTEER_MARGIN_DEG) - predicted_ua).raw();
+                cs_deficit = cs_deficit.max(gap);
             }
         }
-        if ctx.forbid_stiff_rear_arb && ctx.rear_arb_idx.is_some_and(|i| cand[i] > ctx.base_idx[i]) {
+        if ctx.forbid_stiff_rear_roll
+            && ctx
+                .base_idx
+                .iter()
+                .zip(cand)
+                .enumerate()
+                .any(|(i, (a, b))| (ctx.rear_roll_mask & (1 << i)) != 0 && b > a)
+        {
             countersteer_failed = true;
         }
 
@@ -583,7 +668,7 @@ impl<M: MechanicalModel> Solver<'_, M> {
             failed_mask |= GATE_COUNTERSTEER;
         }
 
-        (FastEval { band_excess, pace, time_saved, v_max_delta_kmh, clicks, failed_mask }, axis_excess)
+        (FastEval { band_excess, pace, time_saved, v_max_delta_kmh, clicks, failed_mask, cs_deficit }, axis_excess)
     }
 
     fn materialize(&self, ctx: &SolveCtx, cand: &[i32], check_balance: bool) -> Evaluated {
@@ -659,7 +744,7 @@ impl<M: MechanicalModel> Solver<'_, M> {
         for step_idx in 0..MAX_STEPS {
             let mut best: Option<(CandKey, FastEval, f64)> = None;
             self.space.for_each_neighbour(&cur_key[..n], |c| {
-                if !tc_unchanged(c) {
+                if !tc_unchanged(c) || ctx.violates_bumpstop_guard(c) {
                     return;
                 }
                 let key = cand_key(c);
@@ -714,6 +799,15 @@ impl<M: MechanicalModel> Solver<'_, M> {
 
     fn changes_with(&self, ctx: &SolveCtx, from: &[i32], to: &[i32]) -> Vec<Change> {
         let mut alone = from.to_vec();
+        let from_mv = self.space.mechanical(from);
+        let from_preds: Vec<(Degrees, Gs)> = ctx
+            .cells
+            .iter()
+            .map(|c| {
+                let p = self.model.evaluate(&from_mv, c.state);
+                (p.understeer, p.max_lat_g)
+            })
+            .collect();
         self.space
             .dims
             .iter()
@@ -725,11 +819,10 @@ impl<M: MechanicalModel> Solver<'_, M> {
                 let strongest = ctx
                     .cells
                     .iter()
-                    .map(|c| {
+                    .zip(&from_preds)
+                    .map(|(c, &(u0, g0))| {
                         let p1 = self.model.evaluate(&mv, c.state);
-                        let dua = (c.measured_ua + (p1.understeer - c.p0_ua)) - c.measured_ua;
-                        let dlat = (c.measured_lat + (p1.max_lat_g - c.p0_lat)) - c.measured_lat;
-                        (c.cell, dua, dlat)
+                        (c.cell, p1.understeer - u0, p1.max_lat_g - g0)
                     })
                     .max_by(|a, b| a.1.raw().abs().total_cmp(&b.1.raw().abs()));
                 alone[i] = from[i];
@@ -766,15 +859,29 @@ impl<M: MechanicalModel> Solver<'_, M> {
             fraction: 0.15,
         });
 
+        let max_dims = if ctx.asked_axes_mask.count_ones() >= 2 { MAX_MULTI_SLIDER_DIMS } else { MAX_PROPOSAL_DIMS };
+        // Track the best strictly legal candidate separately so multi-step recovery
+        // from a rule-induced Countersteer violation never commits an illegal state.
+        let mut best_legal: Option<(CandKey, FastEval)> = (base_eval.failed_mask == 0).then_some((base_key, base_eval));
         for step_idx in 0..MAX_STEPS {
             let mut best: Option<(CandKey, FastEval)> = None;
+            let mut best_recovery: Option<(CandKey, FastEval)> = None;
+            let recovering_cs = best_legal.is_none() && cur_eval.failed_mask == GATE_COUNTERSTEER;
             self.space.for_each_neighbour(&cur_key[..n], |c| {
                 let changed_dims = ctx.base_idx.iter().zip(c).filter(|(a, b)| a != b).count();
-                if changed_dims > MAX_PROPOSAL_DIMS {
+                if changed_dims > max_dims {
                     return;
                 }
-                if (ctx.front_on_stops && ctx.front_spring_idx.is_some_and(|i| c[i] < ctx.base_idx[i]))
-                    || (ctx.rear_on_stops && ctx.rear_spring_idx.is_some_and(|i| c[i] < ctx.base_idx[i]))
+                if ctx.violates_bumpstop_guard(c) {
+                    return;
+                }
+                if ctx.prefer_front_arb_soften
+                    && ctx
+                        .base_idx
+                        .iter()
+                        .zip(c)
+                        .enumerate()
+                        .any(|(i, (a, b))| (ctx.rear_roll_mask & (1 << i)) != 0 && b > a)
                 {
                     return;
                 }
@@ -795,6 +902,13 @@ impl<M: MechanicalModel> Solver<'_, M> {
                             rej_counts[idx] += 1;
                         }
                     }
+                    if recovering_cs
+                        && e.failed_mask == GATE_COUNTERSTEER
+                        && e.cs_deficit < cur_eval.cs_deficit - 1e-6
+                        && best_recovery.is_none_or(|(_, b)| e.cs_deficit < b.cs_deficit - 1e-6)
+                    {
+                        best_recovery = Some((key, e));
+                    }
                 }
             });
             let step = step_idx + 1;
@@ -806,12 +920,27 @@ impl<M: MechanicalModel> Solver<'_, M> {
                 fraction: 0.15 + 0.50 * (step as f64 / (step as f64 + 4.0)),
             });
             match best {
-                Some((key, e)) if e.better_than(cur_eval) => {
+                Some((key, e)) if best_legal.is_none_or(|(_, b)| e.better_than(b)) => {
                     cur_key = key;
                     cur_eval = e;
+                    best_legal = Some((key, e));
                 }
-                _ => break,
+                _ => match best_recovery {
+                    Some((key, e)) => {
+                        cur_key = key;
+                        cur_eval = e;
+                    }
+                    None => break,
+                },
             }
+        }
+
+        if let Some((key, e)) = best_legal {
+            cur_key = key;
+            cur_eval = e;
+        } else {
+            cur_key = base_key;
+            cur_eval = base_eval;
         }
 
         let mut rejected: BTreeMap<Gate, usize> = BTreeMap::new();
