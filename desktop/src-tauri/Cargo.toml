@@ -1,6 +1,6 @@
 [package]
 name = "autosetup-desktop"
-version = "1.0.0"
+version = "1.0.0-beta.1"
 license = "Apache-2.0"
 description = "autosetup desktop app: the web UI around the pitwall engine"
 edition = "2021"
@@ -9,6 +9,8 @@ rust-version = "1.90"
 [features]
 # "autosetup debug": runs beside the installed app with its own port and database copy.
 debug-build = []
+# "autosetup (beta)": signed beta release with its own data folder beside stable autosetup.
+beta-build = []
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

@@ -41,10 +41,12 @@ use tauri::{AppHandle, Emitter, Manager, State, Theme, WindowEvent};
 
 use crate::app::{App, WATCH_EVERY};
 
-#[cfg(not(feature = "debug-build"))]
-const DATA_DIR: &str = "autosetup";
 #[cfg(feature = "debug-build")]
 const DATA_DIR: &str = "autosetup debug";
+#[cfg(all(feature = "beta-build", not(feature = "debug-build")))]
+const DATA_DIR: &str = "autosetup (beta)";
+#[cfg(not(any(feature = "debug-build", feature = "beta-build")))]
+const DATA_DIR: &str = "autosetup";
 /// What this build is, shown in About (set by build.ps1, e.g. "debug rewrite/rust-core a8b9cbf").
 const BUILD: Option<&str> = option_env!("AUTOSETUP_BUILD");
 const LIVE_EVERY: Duration = Duration::from_secs(2);

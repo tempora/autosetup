@@ -1,31 +1,35 @@
 # Build the desktop installer: the Tauri app around the pitwall engine and the web UI.
 #   powershell -ExecutionPolicy Bypass -File desktop\build.ps1
+#   powershell -ExecutionPolicy Bypass -File desktop\build.ps1 -Flavour beta
 #   powershell -ExecutionPolicy Bypass -File desktop\build.ps1 -Notes notes.md -Publish
 #   powershell -ExecutionPolicy Bypass -File desktop\build.ps1 -Flavour debug
-# A release build is signed for the updater with the key at $env:TAURI_SIGNING_PRIVATE_KEY_PATH
+# Release and beta builds are signed for the updater with the key at $env:TAURI_SIGNING_PRIVATE_KEY_PATH
 # (default %USERPROFILE%\.tauri\autosetup.key; its password, if it has one, in
 # $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD), and that key's public half goes into the app's
 # updater config, which the app checks updates against. Next to the
 # installer it writes latest.json, the manifest installed apps check, with -Notes as the
 # release notes. -Publish creates the GitHub release v<version> with the installer, its
 # signature and latest.json (needs the GitHub CLI, signed in, and the commit pushed).
+# "beta" builds "autosetup (beta)" (dev.autosetup.beta) with its own data folder beside
+# autosetup, embedded web UI, and signed self-updates enabled.
 # "debug" builds "autosetup debug" from whatever is checked out: it installs and runs beside
 # autosetup with its own data folder and database, never updates itself, and About names the
 # branch and commit it was built from.
 param(
-    [ValidateSet("release", "debug")][string]$Flavour = "release",
+    [ValidateSet("release", "beta", "debug")][string]$Flavour = "release",
     [string]$Notes,
     [switch]$Publish
 )
 $ErrorActionPreference = "Stop"
 # Show cargo's progress bar even when the output is piped.
 if (-not $env:CARGO_TERM_PROGRESS_WHEN) { $env:CARGO_TERM_PROGRESS_WHEN = "always" }
+if (-not $env:CARGO_TERM_PROGRESS_WIDTH) { $env:CARGO_TERM_PROGRESS_WIDTH = "100" }
 $root = Split-Path $PSScriptRoot
 $repo = "tempora/autosetup"
 $tauriArgs = @()
 $name = "autosetup"
 if ($Flavour -eq "debug") {
-    if ($Publish) { throw "Only release builds are published" }
+    if ($Publish) { throw "Only release or beta builds are published" }
     $branch = git -C $root rev-parse --abbrev-ref HEAD
     $commit = git -C $root rev-parse --short HEAD
     $dirty = if (git -C $root status --porcelain) { " + uncommitted changes" } else { "" }
@@ -42,7 +46,12 @@ if ($Flavour -eq "debug") {
     $override = Join-Path ([IO.Path]::GetTempPath()) "autosetup-updater.conf.json"
     $pubkey = @{ plugins = @{ updater = @{ pubkey = (Get-Content -Raw "$key.pub").Trim() } } } | ConvertTo-Json -Depth 4
     [IO.File]::WriteAllText($override, $pubkey, (New-Object Text.UTF8Encoding $false))
-    $tauriArgs = @("--config", $override)
+    if ($Flavour -eq "beta") {
+        $tauriArgs = @("--features", "beta-build", "--config", "src-tauri\tauri.beta.conf.json", "--config", $override)
+        $name = "autosetup (beta)"
+    } else {
+        $tauriArgs = @("--config", $override)
+    }
 }
 Push-Location $PSScriptRoot
 try {
@@ -56,10 +65,10 @@ try {
     if ($override) { Remove-Item $override -ErrorAction SilentlyContinue }
 }
 $out = "$PSScriptRoot\src-tauri\target\release\bundle\nsis"
-if ($Flavour -eq "release") {
+if ($Flavour -ne "debug") {
     $version = (Select-String -Path "$PSScriptRoot\src-tauri\Cargo.toml" -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
-    $exe = Get-Item "$out\${name}_${version}_x64-setup.exe"
-    $sig = (Get-Content -Raw "$($exe.FullName).sig").Trim()
+    $exe = Get-Item -LiteralPath "$out\${name}_${version}_x64-setup.exe"
+    $sig = (Get-Content -Raw -LiteralPath "$($exe.FullName).sig").Trim()
     $manifest = [ordered]@{
         version   = $version
         notes     = if ($Notes) { (Get-Content -Raw $Notes).Trim() } else { "" }
@@ -73,7 +82,9 @@ if ($Flavour -eq "release") {
     if ($Publish) {
         if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { throw "-Publish needs the GitHub CLI (gh)" }
         $commit = git -C $root rev-parse HEAD
-        gh release create "v$version" $exe.FullName "$($exe.FullName).sig" "$out\latest.json" --repo $repo --target $commit --title "autosetup $version" --notes-file $Notes
+        $ghArgs = @("release", "create", "v$version", $exe.FullName, "$($exe.FullName).sig", "$out\latest.json", "--repo", $repo, "--target", $commit, "--title", "$name $version", "--notes-file", $Notes)
+        if ($Flavour -eq "beta") { $ghArgs += "--prerelease" }
+        & gh @ghArgs
         if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
     }
 }
