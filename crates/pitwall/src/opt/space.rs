@@ -1,7 +1,8 @@
 /* The mechanical search space in the game's own click indices.
    Each Dim ties the keys that move together (per-wheel settings per axle)
    and allows indices minValue ..= maxValue − 1.  A proposal moves a Dim at
-   most `reach` clicks from the stint's setup.  Locked keys, settings the car
+   most `reach` clicks from the stint's setup; fine racks (ride heights, diff
+   preload) reach a share of the rack instead.  Locked keys, settings the car
    lacks, and GT3 front ride height (always at its minimum, never searched)
    are not dimensions.  Rule-fixed keys are applied to every candidate,
    including the unmoved one, so predictions include the rules' effect.
@@ -122,6 +123,12 @@ impl DimKind {
         }
     }
 
+    // Racks whose click is a fine physical increment (1 mm, 1-5 Nm): a fixed
+    // click reach would make them unable to move a meaningful amount.
+    const fn fine_rack(self) -> bool {
+        matches!(self, Self::RideHeightFront | Self::RideHeightRear | Self::DiffPreload)
+    }
+
     pub const fn is_roll_stiffness(self) -> bool {
         matches!(self, Self::ArbFront | Self::ArbRear | Self::SpringFront | Self::SpringRear)
     }
@@ -222,10 +229,24 @@ pub struct Dim {
     pub base: i32,
 }
 
+// Share of a fine rack one proposal may move (8 clicks on a 50-click ride height).
+const FINE_RACK_REACH: f64 = 0.15;
+
 impl Dim {
+    // Clicks one proposal may move this Dim: the kind's reach, widened on fine racks.
+    pub fn reach(&self) -> i32 {
+        let k = self.kind.reach();
+        if self.kind.fine_rack() {
+            k.max((FINE_RACK_REACH * f64::from(self.hi - self.lo)).round() as i32)
+        } else {
+            k
+        }
+    }
+
     #[inline]
     pub fn clamp(&self, index: i32) -> i32 {
-        index.clamp(self.lo.max(self.base - self.kind.reach()), self.hi.min(self.base + self.kind.reach()))
+        let r = self.reach();
+        index.clamp(self.lo.max(self.base - r), self.hi.min(self.base + r))
     }
 }
 
