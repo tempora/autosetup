@@ -124,8 +124,9 @@ impl BalanceTarget {
        by the feel sliders as a pure relative delta.  */
     pub fn new(class: CarClass, stint: &[CellStats], fingerprint: Option<&[CellStats]>, sliders: Sliders) -> Self {
         let sliders = sliders.clamped(class);
-        let resolution = |cell: BalanceCell| -> f64 {
-            stint.iter().find(|c| c.cell == cell).map_or(RES_MIN_DEG, |c| c.ua_se.raw().max(RES_MIN_DEG))
+        let class_tol = class.feel_tolerance().raw();
+        let resolution = |cell: BalanceCell, cap: f64| -> f64 {
+            stint.iter().find(|c| c.cell == cell).map_or(RES_MIN_DEG, |c| c.ua_se.raw().clamp(RES_MIN_DEG, cap))
         };
         let anchor_cells = fingerprint.unwrap_or(stint);
         // An axis whose move no covered cell can resolve changes nothing.
@@ -133,7 +134,7 @@ impl BalanceTarget {
             let v = sliders.get(axis).raw();
             let resolves = anchor_cells
                 .iter()
-                .any(|c| axis.weight(c.cell) > 0.0 && (v * axis.weight(c.cell)).abs() >= resolution(c.cell));
+                .any(|c| axis.weight(c.cell) > 0.0 && (v * axis.weight(c.cell)).abs() >= resolution(c.cell, class_tol));
             acc.with(axis, Degrees::new(if resolves { v } else { 0.0 }))
         });
         let anchor = if fingerprint.is_some() { Anchor::Fingerprint } else { Anchor::FastNeutral };
@@ -158,7 +159,7 @@ impl BalanceTarget {
                 Some(CellTarget {
                     cell,
                     centre: base_centre + Degrees::new(shift),
-                    tolerance: Degrees::new(tol.max(resolution(cell))),
+                    tolerance: Degrees::new(tol.max(resolution(cell, base_tol.raw()))),
                 })
             })
             .collect();

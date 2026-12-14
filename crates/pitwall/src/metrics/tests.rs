@@ -308,8 +308,10 @@ fn kerb_samples_are_split_strictly_by_surface_type() {
         assert!((peak - 1.1).abs() < 0.01, "peak_load {peak}");
     }
     assert_eq!(m.kerbs.events, 2);
-    assert!(m.observations.iter().any(|o| o.kerb));
-    assert!(m.observations.iter().any(|o| !o.kerb));
+    // Brief 0.6 s apex kerb grazes (< 50 % of the phase) are masked sample-by-sample
+    // rather than throwing out the whole corner pass.
+    assert!(m.observations.iter().all(|o| !o.kerb));
+    assert!(!m.cells_off_kerb().is_empty());
 }
 
 #[test]

@@ -41,6 +41,9 @@ pub struct StintSummary {
     pub bottoming_rear_s: Option<f64>,
     // None on an axle without an adjustable third element; Some(0) if it never reaches its packers.
     pub third_packers: Axle<Option<f64>>,
+    // Per-axle share of moving off-kerb lap spent on corner bumpstops/packers (0.0..1.0).
+    #[serde(default)]
+    pub corner_bumpstop: Axle<f64>,
     pub tc_s: Option<f64>,
     pub tc_events: Option<f64>,
     pub cs_exit: Option<f64>,
@@ -260,6 +263,7 @@ pub fn summarise(sig: &Signals, per: &SampleBalance, laps: &[Lap], setup: &CarSe
         bottoming_s: avg(&|r| Some(r.bottoming_s)),
         bottoming_rear_s: avg(&|r| Some(r.bottoming_rear_s)),
         third_packers: Axle::new(avg(&|r| r.third_packers.front), avg(&|r| r.third_packers.rear)),
+        corner_bumpstop: Axle::new(0.0, 0.0),
         tc_s: avg(&|r| Some(r.tc_s)),
         tc_events: avg(&|r| Some(r.tc_events)),
         cs_exit: avg(&|r| Some(r.cs_exit)),

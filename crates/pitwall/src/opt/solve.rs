@@ -30,41 +30,75 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::chassis::{BalanceCell, CornerPhase};
+use crate::chassis::{BalanceCell, CornerPhase, SpeedBand};
 use crate::metrics::balance::CellStats;
 use crate::metrics::summary::StintSummary;
 use crate::opt::space::{Candidate, DimKind, Space};
 use crate::opt::target::{BalanceTarget, CellTarget, FeelAxis};
-use crate::physics::{CornerState, MechanicalModel};
+use crate::physics::{CornerState, MechanicalModel, TC_WHEELSPIN_REF};
 use crate::setup::CarSetup;
 use crate::units::{Degrees, Gs, MetersPerSec};
-use crate::validation::MIN_CELL_PASSES;
 
+// Minimum passes for a cell to enter the live solver (lower than validation's
+// MIN_CELL_PASSES so tracks with 1-2 fast corners keep high-speed cells on 2-lap stints).
+const MIN_SOLVER_PASSES: usize = 2;
 // Share of cornering time a click must save to be worth moving.
 const CHANGE_COST: f64 = 0.0003;
 // Extra sparsity cost per distinct setting touched so the solver picks the
 // highest-leverage phase-matched levers instead of scattering clicks across
 // every overlapping knob.
 const DIM_COST: f64 = 0.003;
+// Extra reluctance on static toe alignment so the solver fixes balance with
+// primary chassis levers (ARBs, springs, aero, diff, brake bias) first rather
+// than tweaking toe on every stint.
+const TOE_EXTRA_DIM_COST: f64 = 0.018;
 // Cornering-time equivalent of one tolerance of weighted band excess.
-// Keeps balance dominant over pace outside the band while preserving a strict
-// total order across candidates.
-const EXCESS_WEIGHT: f64 = 0.25;
+// Large enough that out-of-band low-time-share cells (e.g. high-speed corners)
+// overcome DIM_COST while inside-band pace optimization stays unchanged.
+const EXCESS_WEIGHT: f64 = 1.0;
 // Effective share of terminal-speed gain (v ∝ CdA^(-1/3)) realised across
 // full-throttle straights (acceleration phase + terminal cruise).
 const STRAIGHT_V_EFF: f64 = 0.55;
-const MAX_STEPS: usize = 20;
+// Exit-drive pace loss per unit normalised TC increase at TC_WHEELSPIN_REF so
+// raising TC carries a real power-cut cost instead of acting as a free crutch.
+const TC_EXIT_PACE_COST: f64 = 0.04;
+const MAX_STEPS: usize = 25;
 pub const HINT_MIN: f64 = 0.003;
 pub const COUNTERSTEER_S_PER_PASS: f64 = 0.05;
+// Minimum per-pass front-tyre saturation duration before treating the cell as
+// actively understeering even when kinematic ua sits below the class window.
+pub const FRONT_PUSH_S_PER_PASS: f64 = 0.08;
 // Minimum extra rotation (deg) on a sliding cell before Gate::Countersteer
 // blocks a candidate, so tiny cross-talk does not veto entry-focused moves.
 const COUNTERSTEER_MARGIN_DEG: f64 = 0.015;
+// Extra stability (+ua deg) demanded on a cell with active slides when
+// countersteer_guard is on and the driver did not ask for rotation there.
+const SLIDE_FLOOR_DEG: f64 = 0.05;
+const SLIDE_GAIN_DEG_PER_S: f64 = 1.25;
+const SLIDE_MAX_DEG: f64 = 0.30;
+// Extra rotation (-ua deg) demanded on a cell with sustained front tyre push
+// (front_push_s > FRONT_PUSH_S_PER_PASS and no active countersteer) when the
+// driver did not ask for more stability there.
+const PUSH_FLOOR_DEG: f64 = 0.05;
+const PUSH_GAIN_DEG_PER_S: f64 = 0.80;
+const PUSH_MAX_DEG: f64 = 0.25;
 
-// Cost of moving from `from` to `to`: per click and per setting touched.
-fn move_cost(from: &[i32], to: &[i32]) -> f64 {
-    let clicks: i32 = from.iter().zip(to).map(|(a, b)| (a - b).abs()).sum();
-    let dims = from.iter().zip(to).filter(|(a, b)| a != b).count() as f64;
-    CHANGE_COST * f64::from(clicks) + DIM_COST * dims
+// Cost of moving from `from` to `to`: per click, per setting touched, plus
+// alignment reluctance on static toe dims.
+fn move_cost(from: &[i32], to: &[i32], toe_mask: u32) -> f64 {
+    let mut clicks = 0i32;
+    let mut dims = 0.0;
+    let mut toe_dims = 0.0;
+    for (i, (a, b)) in from.iter().zip(to).enumerate() {
+        if a != b {
+            clicks += (a - b).abs();
+            dims += 1.0;
+            if (toe_mask & (1 << i)) != 0 {
+                toe_dims += 1.0;
+            }
+        }
+    }
+    CHANGE_COST * f64::from(clicks) + DIM_COST * dims + TOE_EXTRA_DIM_COST * toe_dims
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -252,6 +286,7 @@ struct SolveCtx {
     base_excess_axis: [f64; 3],
     undrivable_steps: Vec<Option<i32>>,
     tc_mask: u32,
+    toe_mask: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -280,13 +315,13 @@ impl<M: MechanicalModel> Solver<'_, M> {
     fn prepare(&self) -> SolveCtx {
         let base_idx = self.space.base();
         let driven_mv = self.space.driven_mechanical();
-        let usable: Vec<&CellStats> = self.cells.iter().filter(|c| c.passes >= MIN_CELL_PASSES).collect();
+        let usable: Vec<&CellStats> = self.cells.iter().filter(|c| c.passes >= MIN_SOLVER_PASSES).collect();
         let total: f64 = usable.iter().map(|c| c.time_s.raw()).sum::<f64>().max(1e-9);
         let corner_s: f64 = usable.iter().filter(|c| c.cell.phase != CornerPhase::Braking).map(|c| c.time_s.raw()).sum();
         let cells: Vec<PreparedCell> = usable
             .into_iter()
             .map(|c| {
-                let state = CornerState::of_cell(c);
+                let state = CornerState::of_cell(c).anchored_on(&driven_mv);
                 let p0 = self.model.evaluate(&driven_mv, state);
                 let mut axis_mask = 0u8;
                 let mut slider_shift = 0.0;
@@ -298,6 +333,36 @@ impl<M: MechanicalModel> Solver<'_, M> {
                     }
                 }
                 let asked_rotation = slider_shift < -1e-9;
+                let asked_stability = slider_shift > 1e-9;
+                let guard_countersteer = self.toggles.countersteer_guard
+                    && c.countersteer_s.raw() > COUNTERSTEER_S_PER_PASS
+                    && !asked_rotation;
+                let mut target = self.target.get(c.cell).copied();
+                // Violent slides carry high ua variance and are downweighted by
+                // pooled_mean, so countersteer_s can be severe while ua still looks
+                // on-target; raise the effective floor so the solver actively stabilizes.
+                if guard_countersteer {
+                    if let Some(t) = target.as_mut() {
+                        let extra = (SLIDE_FLOOR_DEG
+                            + SLIDE_GAIN_DEG_PER_S * (c.countersteer_s.raw() - COUNTERSTEER_S_PER_PASS))
+                            .min(SLIDE_MAX_DEG);
+                        t.centre = Degrees::new(t.centre.raw().max(c.ua.raw() + t.tolerance.raw() + extra));
+                    }
+                } else if c.cell.phase != CornerPhase::Braking
+                    && c.front_push_s.raw() > FRONT_PUSH_S_PER_PASS
+                    && c.countersteer_s.raw() <= COUNTERSTEER_S_PER_PASS
+                    && !asked_stability
+                {
+                    // Sustained front tyre saturation means the front is pushing
+                    // even if kinematic ua sits below the class window (e.g.
+                    // overdrive clamping or car-specific steering ratio).
+                    if let Some(t) = target.as_mut() {
+                        let extra = (PUSH_FLOOR_DEG
+                            + PUSH_GAIN_DEG_PER_S * (c.front_push_s.raw() - FRONT_PUSH_S_PER_PASS))
+                            .min(PUSH_MAX_DEG);
+                        t.centre = Degrees::new(t.centre.raw().min(c.ua.raw() - t.tolerance.raw() - extra));
+                    }
+                }
                 PreparedCell {
                     cell: c.cell,
                     state,
@@ -308,11 +373,9 @@ impl<M: MechanicalModel> Solver<'_, M> {
                     countersteer_s: c.countersteer_s.raw(),
                     p0_ua: p0.understeer,
                     p0_lat: p0.max_lat_g,
-                    target: self.target.get(c.cell).copied(),
+                    target,
                     axis_mask,
-                    guard_countersteer: self.toggles.countersteer_guard
-                        && c.countersteer_s.raw() > COUNTERSTEER_S_PER_PASS
-                        && !asked_rotation,
+                    guard_countersteer,
                 }
             })
             .collect();
@@ -329,6 +392,27 @@ impl<M: MechanicalModel> Solver<'_, M> {
             if self.target.sliders.get(axis).raw().abs() > 1e-9 {
                 asked_axes_mask |= 1 << k;
             }
+        }
+        // When fast corners are already net oversteery and the driver did not ask
+        // for a looser fast end, forbid trading high-speed stability away for
+        // slow-corner understeer (or rear-wing drag savings).
+        let (mut high_os, mut high_us) = (0.0, 0.0);
+        for c in &cells {
+            if c.cell.band == SpeedBand::High {
+                if let Some(t) = c.target {
+                    let wx = c.weight * t.excess(c.measured_ua);
+                    if wx > 0.0 {
+                        if c.measured_ua < t.centre {
+                            high_os += wx;
+                        } else {
+                            high_us += wx;
+                        }
+                    }
+                }
+            }
+        }
+        if high_os > high_us && self.target.sliders.fast.raw() >= -1e-9 {
+            asked_axes_mask |= 1 << 2; // FeelAxis::Fast
         }
         let undrivable_steps = match &self.flags.undrivable {
             Some(bad) => self
@@ -349,9 +433,12 @@ impl<M: MechanicalModel> Solver<'_, M> {
             None => Vec::new(),
         };
         let mut tc_mask = 0u32;
+        let mut toe_mask = 0u32;
         for (i, d) in self.space.dims.iter().enumerate() {
             if matches!(d.kind, DimKind::TcMap | DimKind::TcCut | DimKind::TcSlip) {
                 tc_mask |= 1 << i;
+            } else if matches!(d.kind, DimKind::ToeFront | DimKind::ToeRear) {
+                toe_mask |= 1 << i;
             }
         }
         let mut ctx = SolveCtx {
@@ -365,6 +452,7 @@ impl<M: MechanicalModel> Solver<'_, M> {
             base_excess_axis: [0.0; 3],
             undrivable_steps,
             tc_mask,
+            toe_mask,
         };
         let (base_eval, base_axis) = self.eval_inner(&ctx, &ctx.base_idx, false);
         ctx.base_excess_all = base_eval.band_excess;
@@ -380,6 +468,11 @@ impl<M: MechanicalModel> Solver<'_, M> {
         let mut corner_saved = 0.0;
         let mut countersteer_failed = false;
         let check_axes = ctx.asked_axes_mask != 0;
+
+        let tc_delta = (cand_mv.tc.map - ctx.driven_mv.tc.map)
+            + (cand_mv.tc.cut - ctx.driven_mv.tc.cut)
+            + (cand_mv.tc.slip - ctx.driven_mv.tc.slip);
+        let mut tc_pace = 0.0;
 
         for c in &ctx.cells {
             let p1 = self.model.evaluate(&cand_mv, c.state);
@@ -399,6 +492,10 @@ impl<M: MechanicalModel> Solver<'_, M> {
             if c.cell.phase != CornerPhase::Braking && c.measured_lat.raw() > 0.0 {
                 corner_saved += c.weight / ctx.cornering * 0.5 * ((predicted_lat - c.measured_lat) / c.measured_lat);
             }
+            if c.cell.phase == CornerPhase::Exit && c.state.wheelspin > 0.0 && tc_delta.abs() > 1e-9 {
+                let spin_scale = (c.state.wheelspin / TC_WHEELSPIN_REF).min(2.0);
+                tc_pace -= (c.weight / ctx.cornering) * spin_scale * TC_EXIT_PACE_COST * tc_delta;
+            }
             if c.guard_countersteer && predicted_ua < c.measured_ua - Degrees::new(COUNTERSTEER_MARGIN_DEG) {
                 countersteer_failed = true;
             }
@@ -408,9 +505,9 @@ impl<M: MechanicalModel> Solver<'_, M> {
         let v_max_frac = drag_ratio.powf(-1.0 / 3.0) - 1.0;
         let straight_pace = ctx.straight_weight * STRAIGHT_V_EFF * v_max_frac;
         let v_max_delta_kmh = self.summary.v_max_ms.map(|v| v * 3.6 * v_max_frac);
-        let time_saved = corner_saved + straight_pace;
+        let time_saved = corner_saved + straight_pace + tc_pace;
         let clicks: i32 = cand.iter().zip(&ctx.base_idx).map(|(a, b)| (a - b).abs()).sum();
-        let pace = time_saved - move_cost(&ctx.base_idx, cand);
+        let pace = time_saved - move_cost(&ctx.base_idx, cand, ctx.toe_mask);
 
         let mut failed_mask = 0u8;
         if check_balance {

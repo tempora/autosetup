@@ -1,8 +1,8 @@
 /* Shipped per-class calibration, generated from real holdout pairs by the
    ignored `real_holdout_pairs_calibrate_and_prune_terms` test with
    PITWALL_WRITE_CALIBRATION set, and compiled in from calibration.json.
-   A class without a calibration runs its baseline parameters with no
-   optional physics term (none has been shown to help it) and is unverified.  */
+   A class without a calibration runs its baseline parameters and is marked
+   unverified.  */
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -37,13 +37,22 @@ impl CalibrationSet {
     fn build(class: CarClass, cal: Option<&ClassCalibration>) -> (QssModel, Verification) {
         match cal {
             Some(c) => {
-                // Keep all core vehicle-dynamics terms active and enforce physical
-                // gain floors so small noisy holdout sets cannot switch off rake,
-                // brake bias, or roll stiffness.
+                // Keep core chassis balance levers active while respecting
+                // holdout-calibrated class-specific extensions (mech_rake,
+                // heave_pitch, packers, fast_bump, tc) and gentle gain floors.
                 let mut params = c.params;
                 params.understeer_gain_deg = params.understeer_gain_deg.max(1.5);
-                params.diff_gain_deg = params.diff_gain_deg.max(0.5);
-                (QssModel::with_terms(params, Terms::ALL), c.verification())
+                params.diff_gain_deg = params.diff_gain_deg.max(0.25);
+                let terms = Terms {
+                    load_sensitivity: true,
+                    aero_balance: true,
+                    diff: true,
+                    longitudinal_transfer: true,
+                    friction_circle: true,
+                    damper_pitch: true,
+                    ..c.terms
+                };
+                (QssModel::with_terms(params, terms), c.verification())
             }
             None => (QssModel::with_terms(VehicleParams::for_class(class), Terms::ALL), Verification::default()),
         }

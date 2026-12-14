@@ -519,7 +519,7 @@ pub fn plan_dampers(input: &DamperInput<'_>) -> DamperPlan {
     // Any cell taken further outside its band than the main proposal leaves it.
     let balance_worse = |idx: &[i32]| -> bool {
         input.chosen.cells.iter().any(|p| {
-            let Some(t) = input.target.get(p.cell) else { return false };
+            let Some(t) = p.target.or_else(|| input.target.get(p.cell).copied()) else { return false };
             let shift: f64 = model
                 .dims
                 .iter()

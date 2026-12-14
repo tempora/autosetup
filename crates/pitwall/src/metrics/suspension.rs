@@ -42,6 +42,19 @@ const MIN_P90_EVENTS: usize = 4;
 const MIN_CV_SAMPLES: usize = 20;
 // A wheel compressed less than this on average is too light to judge its load.
 const MIN_LOAD_MM: f64 = 2.0;
+// Corner bumpstop/packer wall detection on 100 Hz off-kerb Susp Pos (mm):
+// detects either a sustained upper-tail clip (p99.8 - p95) or a brief hard
+// stop (p99.9 - p99.5, e.g. Eau Rouge compression) relative to travel span.
+const MIN_WALL_SAMPLES: usize = 200;
+const WALL_MAX_CLIFF_MM: f64 = 4.5;
+const WALL_MAX_TAIL_RATIO: f64 = 0.50;
+const BRIEF_WALL_MAX_CLIFF_MM: f64 = 2.2;
+const BRIEF_WALL_MAX_TAIL_RATIO: f64 = 0.18;
+const BRIEF_WALL_MAX_TIP_MM: f64 = 0.7;
+const BRIEF_WALL_MIN_RAMP_MM: f64 = 0.5;
+// Fixed physical engagement zone (mm) below the p99.5 wall peak so changing
+// springs cannot shift the measurement band width.
+const WALL_BAND_MM: f64 = 2.5;
 
 #[derive(Debug, Clone)]
 pub struct Suspension {
@@ -102,6 +115,177 @@ impl Suspension {
             .collect()
     }
 
+    // Per-wheel compression threshold (mm) where the corner hits its bumpstop/packer
+    // wall on moving off-kerb samples, or None when the wheel stays in free travel.
+    pub fn corner_bumpstop_thresholds(&self, laps: &[Lap]) -> Wheel<Option<f64>> {
+        let moving = self.moving_in(laps);
+        let detect = |pick_pos: fn(&Wheel<f64>) -> f64, pick_kerb: fn(&Wheel<bool>) -> bool| -> Option<f64> {
+            let vals: Vec<f64> = moving
+                .iter()
+                .enumerate()
+                .filter(|&(i, &ok)| ok && !pick_kerb(&self.kerb[i]))
+                .map(|(i, _)| pick_pos(&self.pos[i]) * 1e3)
+                .filter(|v| v.is_finite())
+                .collect();
+            detect_wall_threshold_mm(&vals)
+        };
+        Wheel::new(
+            detect(|w| w.fl, |k| k.fl),
+            detect(|w| w.fr, |k| k.fr),
+            detect(|w| w.rl, |k| k.rl),
+            detect(|w| w.rr, |k| k.rr),
+        )
+    }
+
+    // Per-wheel 99.8th-percentile moving off-kerb compression (mm) used as a
+    // free-travel lower bound on wall position when no wall is detected.
+    pub fn off_kerb_p998_mm(&self, laps: &[Lap]) -> Wheel<f64> {
+        let moving = self.moving_in(laps);
+        let one = |pick_pos: fn(&Wheel<f64>) -> f64, pick_kerb: fn(&Wheel<bool>) -> bool| -> f64 {
+            let vals: Vec<f64> = moving
+                .iter()
+                .enumerate()
+                .filter(|&(i, &ok)| ok && !pick_kerb(&self.kerb[i]))
+                .map(|(i, _)| pick_pos(&self.pos[i]) * 1e3)
+                .filter(|v| v.is_finite())
+                .collect();
+            quantile(&vals, 0.998).unwrap_or(0.0)
+        };
+        Wheel::new(
+            one(|w| w.fl, |k| k.fl),
+            one(|w| w.fr, |k| k.fr),
+            one(|w| w.rl, |k| k.rl),
+            one(|w| w.rr, |k| k.rr),
+        )
+    }
+
+    // Estimates per-wheel static sag z0 (mm) as the zero-load intercept of
+    // off-kerb Susp Pos regressed on [1, v^2/1000, |a_lat|, a_lon], falling
+    // back to p10 when the design matrix is ill-conditioned.
+    pub fn static_sag_mm(&self, sig: &Signals, laps: &[Lap]) -> Wheel<f64> {
+        let moving = self.moving_in(laps);
+        let alat = interp(&self.t, &sig.t, &sig.a_lat, None);
+        let alon = interp(&self.t, &sig.t, &sig.a_lon, None);
+        let one = |pick_pos: fn(&Wheel<f64>) -> f64, pick_kerb: fn(&Wheel<bool>) -> bool| -> f64 {
+            let mut vals = Vec::new();
+            let mut xtx = [[0.0_f64; 4]; 4];
+            let mut xty = [0.0_f64; 4];
+            for (i, &ok) in moving.iter().enumerate() {
+                if !ok || pick_kerb(&self.kerb[i]) {
+                    continue;
+                }
+                let z = pick_pos(&self.pos[i]) * 1e3;
+                let v = self.speed[i];
+                let ay = alat[i].abs();
+                let ax = alon[i];
+                if !(z.is_finite() && v.is_finite() && ay.is_finite() && ax.is_finite()) {
+                    continue;
+                }
+                vals.push(z);
+                let feat = [1.0, v * v * 1e-3, ay, ax];
+                for r in 0..4 {
+                    xty[r] += feat[r] * z;
+                    for c in 0..4 {
+                        xtx[r][c] += feat[r] * feat[c];
+                    }
+                }
+            }
+            solve_ols4(xtx, xty)
+                .map(|w| w[0])
+                .filter(|z0| z0.is_finite())
+                .unwrap_or_else(|| quantile(&vals, 0.10).unwrap_or(0.0))
+        };
+        Wheel::new(
+            one(|w| w.fl, |k| k.fl),
+            one(|w| w.fr, |k| k.fr),
+            one(|w| w.rl, |k| k.rl),
+            one(|w| w.rr, |k| k.rr),
+        )
+    }
+
+    // Per-axle share of moving off-kerb samples spent on the corner bumpstop/packer wall.
+    pub fn corner_bumpstop_shares(&self, laps: &[Lap], thresholds: Wheel<Option<f64>>) -> Axle<f64> {
+        let moving = self.moving_in(laps);
+        let share = |thr: Option<f64>, pick_pos: fn(&Wheel<f64>) -> f64, pick_kerb: fn(&Wheel<bool>) -> bool| -> f64 {
+            let Some(z_wall) = thr else { return 0.0 };
+            let (mut hits, mut total) = (0usize, 0usize);
+            for (i, &ok) in moving.iter().enumerate() {
+                if ok && !pick_kerb(&self.kerb[i]) {
+                    let z = pick_pos(&self.pos[i]) * 1e3;
+                    if z.is_finite() {
+                        total += 1;
+                        if z >= z_wall {
+                            hits += 1;
+                        }
+                    }
+                }
+            }
+            if total == 0 { 0.0 } else { hits as f64 / total as f64 }
+        };
+        let fl = share(thresholds.fl, |w| w.fl, |k| k.fl);
+        let fr = share(thresholds.fr, |w| w.fr, |k| k.fr);
+        let rl = share(thresholds.rl, |w| w.rl, |k| k.rl);
+        let rr = share(thresholds.rr, |w| w.rr, |k| k.rr);
+        Axle::new(fl.max(fr), rl.max(rr))
+    }
+
+    // Per-axle off-kerb bumpstop contact on another time grid (nearest following sample).
+    pub fn bumpstop_on_grid(&self, grid: &[f64], thresholds: Wheel<Option<f64>>) -> Vec<Axle<bool>> {
+        if self.t.is_empty() {
+            return vec![Axle::new(false, false); grid.len()];
+        }
+        let hit = |z_m: f64, kerb: bool, thr: Option<f64>| thr.is_some_and(|w| !kerb && z_m * 1e3 >= w);
+        grid.iter()
+            .map(|&t| {
+                let i = self.t.partition_point(|&s| s < t).min(self.t.len() - 1);
+                let p = self.pos[i];
+                let k = self.kerb[i];
+                Axle::new(
+                    hit(p.fl, k.fl, thresholds.fl) || hit(p.fr, k.fr, thresholds.fr),
+                    hit(p.rl, k.rl, thresholds.rl) || hit(p.rr, k.rr, thresholds.rr),
+                )
+            })
+            .collect()
+    }
+
+    // Per-axle outside-wheel (headroom_mm, dyn_mm) on another time grid:
+    // headroom_mm = min(thr_l - z_l, thr_r - z_r) (<= 0 when on the bumpstop wall),
+    // dyn_mm = max(z_l - z0_l, z_r - z0_r, 0).  NaN where either wheel is off-scale.
+    pub fn travel_on_grid(
+        &self,
+        grid: &[f64],
+        thresholds: Wheel<Option<f64>>,
+        p998: Wheel<f64>,
+        z0: Wheel<f64>,
+    ) -> Vec<Axle<(f64, f64)>> {
+        if self.t.is_empty() {
+            return vec![Axle::new((f64::NAN, f64::NAN), (f64::NAN, f64::NAN)); grid.len()];
+        }
+        let thr_fl = thresholds.fl.unwrap_or(p998.fl);
+        let thr_fr = thresholds.fr.unwrap_or(p998.fr);
+        let thr_rl = thresholds.rl.unwrap_or(p998.rl);
+        let thr_rr = thresholds.rr.unwrap_or(p998.rr);
+        let pair = |zl: f64, zr: f64, tl: f64, tr: f64, z0l: f64, z0r: f64| -> (f64, f64) {
+            if !(zl.is_finite() && zr.is_finite()) {
+                return (f64::NAN, f64::NAN);
+            }
+            let (zl_mm, zr_mm) = (zl * 1e3, zr * 1e3);
+            let h = (tl - zl_mm).min(tr - zr_mm);
+            let d = (zl_mm - z0l).max(zr_mm - z0r).max(0.0);
+            (h, d)
+        };
+        grid.iter()
+            .map(|&t| {
+                let i = self.t.partition_point(|&s| s < t).min(self.t.len() - 1);
+                let p = self.pos[i];
+                Axle::new(
+                    pair(p.fl, p.fr, thr_fl, thr_fr, z0.fl, z0.fr),
+                    pair(p.rl, p.rr, thr_rl, thr_rr, z0.rl, z0.rr),
+                )
+            })
+            .collect()
+    }
+
     fn moving_in(&self, laps: &[Lap]) -> Vec<bool> {
         let racing: Vec<&Lap> = laps.iter().filter(|l| !l.in_pits).collect();
         self.t
@@ -110,6 +294,75 @@ impl Suspension {
             .map(|(&t, &v)| v > MIN_SPEED && racing.iter().any(|l| l.contains(t)))
             .collect()
     }
+}
+
+// Detects a corner bumpstop/packer wall threshold (mm) from off-kerb Susp Pos (mm):
+// fires on either a sustained upper-tail plateau (p95..p99.8) or a sharp brief stop
+// (p99.5..p99.9, e.g. Eau Rouge), with engagement band scaled to travel span.
+pub fn detect_wall_threshold_mm(vals: &[f64]) -> Option<f64> {
+    if vals.len() < MIN_WALL_SAMPLES {
+        return None;
+    }
+    let p50 = quantile(vals, 0.50)?;
+    let p90 = quantile(vals, 0.90)?;
+    let p95 = quantile(vals, 0.95)?;
+    let p98 = quantile(vals, 0.98)?;
+    let p995 = quantile(vals, 0.995)?;
+    let p998 = quantile(vals, 0.998)?;
+    let p999 = quantile(vals, 0.999)?;
+    let span = (p95 - p50).max(1.0);
+    let band = WALL_BAND_MM;
+
+    let cliff = p998 - p95;
+    let tail = cliff / span;
+    if cliff < WALL_MAX_CLIFF_MM && tail < WALL_MAX_TAIL_RATIO {
+        return Some(p995 - band);
+    }
+
+    let top_cliff = p999 - p995;
+    let ramp = (p995 - p90).max(1.0);
+    if top_cliff < BRIEF_WALL_MAX_CLIFF_MM
+        && top_cliff / ramp < BRIEF_WALL_MAX_TAIL_RATIO
+        && (p999 - p998) < BRIEF_WALL_MAX_TIP_MM
+        && (p995 - p98) > BRIEF_WALL_MIN_RAMP_MM
+    {
+        return Some(p995 - band);
+    }
+    None
+}
+
+// Solves a 4x4 normal-equation system by Gaussian elimination with partial pivoting.
+fn solve_ols4(mut a: [[f64; 4]; 4], mut b: [f64; 4]) -> Option<[f64; 4]> {
+    for col in 0..4 {
+        let mut piv = col;
+        for r in (col + 1)..4 {
+            if a[r][col].abs() > a[piv][col].abs() {
+                piv = r;
+            }
+        }
+        if a[piv][col].abs() < 1e-12 {
+            return None;
+        }
+        a.swap(col, piv);
+        b.swap(col, piv);
+        let d = a[col][col];
+        for r in (col + 1)..4 {
+            let f = a[r][col] / d;
+            for c in col..4 {
+                a[r][c] -= f * a[col][c];
+            }
+            b[r] -= f * b[col];
+        }
+    }
+    let mut x = [0.0; 4];
+    for i in (0..4).rev() {
+        let mut s = b[i];
+        for c in (i + 1)..4 {
+            s -= a[i][c] * x[c];
+        }
+        x[i] = s / a[i][i];
+    }
+    Some(x)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

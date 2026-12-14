@@ -117,8 +117,8 @@ impl DimKind {
             | Self::SlowBumpRear
             | Self::SlowReboundFront
             | Self::SlowReboundRear
-            | Self::DiffPreload
-            | Self::BrakeBias => 2,
+            | Self::DiffPreload => 2,
+            Self::BrakeBias => 4,
         }
     }
 
@@ -289,6 +289,49 @@ impl Space {
                 None => r0.fraction(v),
             };
             d.kind.set_fraction(&mut mv, frac);
+            // Keep physical units (mm, N/mm, Nm, front brake share, detached ARB) in sync
+            // across click moves so candidate deltas stay continuous without falling off
+            // the label-parsed coordinate system mid-search.
+            match d.kind {
+                DimKind::RideHeightFront => {
+                    if let Some(mm) = mv.ride_height_mm.front.as_mut() {
+                        *mm += f64::from(v - d.base);
+                    }
+                }
+                DimKind::RideHeightRear => {
+                    if let Some(mm) = mv.ride_height_mm.rear.as_mut() {
+                        *mm += f64::from(v - d.base);
+                    }
+                }
+                DimKind::SpringFront if v != d.base => {
+                    if let Some(k) = mv.spring_n_mm.front.as_mut() {
+                        *k *= (0.65 * (frac - self.fixed_mv.spring.front)).exp();
+                    }
+                }
+                DimKind::SpringRear if v != d.base => {
+                    if let Some(k) = mv.spring_n_mm.rear.as_mut() {
+                        *k *= (0.65 * (frac - self.fixed_mv.spring.rear)).exp();
+                    }
+                }
+                DimKind::ArbFront => {
+                    mv.arb_detached.front = v == d.lo && self.fixed_mv.arb_detached.front;
+                }
+                DimKind::ArbRear => {
+                    mv.arb_detached.rear = v == d.lo && self.fixed_mv.arb_detached.rear;
+                }
+                DimKind::BrakeBias if v != d.base => {
+                    if let Some(f) = mv.brake_bias_front.as_mut() {
+                        // LMU brake balance steps ~0.25% rearward per index increase.
+                        *f = (*f - 0.0025 * f64::from(v - d.base)).clamp(0.30, 0.75);
+                    }
+                }
+                DimKind::DiffPreload if v != d.base => {
+                    if let Some(nm) = mv.diff_preload_nm.as_mut() {
+                        *nm = (*nm + 10.0 * f64::from(v - d.base)).max(0.0);
+                    }
+                }
+                _ => {}
+            }
         }
         mv
     }

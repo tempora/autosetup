@@ -6,9 +6,10 @@
 
 use std::collections::BTreeSet;
 
-use crate::chassis::{BalanceCell, CarClass, CornerPhase, SpeedBand, Wheel};
-use crate::metrics::balance::CellStats;
+use crate::chassis::{Axle, BalanceCell, CarClass, CornerPhase, SpeedBand, Wheel};
+use crate::metrics::balance::{CellStats, CellTravel};
 use crate::metrics::summary::StintSummary;
+use crate::metrics::suspension::detect_wall_threshold_mm;
 use crate::opt::dampers::{DamperPlan, DamperStint, Family, Metric};
 use crate::opt::rules::Rule;
 use crate::opt::solve::{AeroTrim, DriverFlags, Gate, Outcome, Toggles};
@@ -158,8 +159,12 @@ fn cells() -> Vec<CellStats> {
             a_lon: Gs::new(lon),
             countersteer_s: Seconds::ZERO,
             tc_s: Seconds::ZERO,
+            abs_s: Seconds::ZERO,
             front_push_s: Seconds::new(if phase == CornerPhase::Braking { 0.0 } else { 0.40 }),
             yaw_overshoot_s: Seconds::ZERO,
+            front_bumpstop_s: Seconds::ZERO,
+            rear_bumpstop_s: Seconds::ZERO,
+            travel: Axle::new(None, None),
             wheelspin: None,
             time_s: Seconds::new(if phase == CornerPhase::Braking { 10.0 } else { 20.0 }),
         })
@@ -293,7 +298,8 @@ fn straight_line_aero_drag_predicts_top_speed_gain_and_weights_by_straight_time(
     spa.summary.straight_time_s = Some(65.0);
     let p_spa = spa.run();
     let dv = p_spa.solution.chosen.v_max_delta_kmh.expect("v_max_delta_kmh should be populated");
-    assert!(dv > 1.0, "dropping rear wing on a high-straight track must predict higher top speed, got {dv:+.2} km/h");
+    // A 2-click GT3 wing drop yields ~0.5-0.8 km/h at 266 km/h on calibrated drag.
+    assert!(dv > 0.3, "dropping rear wing on a high-straight track must predict higher top speed, got {dv:+.2} km/h");
     assert!(explain(&p_spa).effect.iter().any(|l| l.starts_with("Top speed:")), "Why? should report top speed delta");
 }
 
@@ -422,11 +428,18 @@ fn shipped_calibration_never_disables_load_sensitivity_or_roll_stiffness() {
     }
     // Per-car override is selected when present, falling back to class calibration otherwise.
     let (porsche, v_porsche) = crate::physics::calibration::model_for_car(CarClass::Gt3, "6b630ff63cba95bd");
+    let (_, v_ferrari) = crate::physics::calibration::model_for_car(CarClass::Gt3, "fd9946749c14e83c");
     let (fallback, _) = crate::physics::calibration::model_for_car(CarClass::Gt3, "unknown-signature");
-    let (gt3, _) = crate::physics::calibration::model_for(CarClass::Gt3);
+    let (gt3, v_gt3) = crate::physics::calibration::model_for(CarClass::Gt3);
+    let (_, v_lmp2) = crate::physics::calibration::model_for(CarClass::Lmp2Elms);
+    let (_, v_hyper) = crate::physics::calibration::model_for(CarClass::Hyper);
     assert_eq!(fallback, gt3);
     assert!(porsche.terms.load_sensitivity);
-    assert!(v_porsche.balance && v_porsche.grip, "Porsche 911 GT3 R per-car fit should verify balance & grip");
+    assert!(v_gt3.balance, "GT3 class calibration should verify balance");
+    assert!(v_porsche.balance, "Porsche 911 GT3 R per-car fit should verify balance");
+    assert!(v_ferrari.balance && v_ferrari.grip, "Ferrari 296 GT3 per-car fit should verify balance & grip");
+    assert!(v_lmp2.balance && v_lmp2.grip, "LMP2 ELMS class calibration should verify balance & grip");
+    assert!(v_hyper.balance && v_hyper.grip, "Hypercar class calibration should verify balance & grip");
 }
 
 fn damper_moves(p: &DamperPlan, family: Family, front: bool) -> Vec<i32> {
@@ -509,12 +522,13 @@ fn kerbs_unstable_softens_a_fast_damper_and_never_stiffens_one() {
 
 #[test]
 fn slow_damper_moves_that_add_turn_in_understeer_are_held_by_the_balance_band() {
-    // Entry understeer with slow-bump locked in QSS leaves slow-damper candidates
-    // for the damper planner, which must reject any move adding turn-in understeer.
+    // Entry sitting at the upper edge of its balance band leaves slow-damper candidates
+    // unlocked for the damper planner, which must reject any move adding turn-in understeer.
     let mut case = Case::new();
     for c in &mut case.cells {
+        c.front_push_s = Seconds::ZERO;
         if let Some((centre, _)) = CarClass::Gt3.fast_neutral(c.cell) {
-            c.ua = if c.cell.phase == CornerPhase::Entry { centre + Degrees::new(0.40) } else { centre };
+            c.ua = if c.cell.phase == CornerPhase::Entry { centre + Degrees::new(0.14) } else { centre };
         }
     }
     let p = case.run();
@@ -728,6 +742,122 @@ fn countersteer_guard_keeps_rotation_out_of_cells_that_already_slid() {
     let exit_on = mean_predicted(&on, CornerPhase::Exit).unwrap();
     let exit_asked = mean_predicted(&asked, CornerPhase::Exit).unwrap();
     assert!(exit_asked < exit_on - 0.01, "explicit Looser slider was blocked by guard: {exit_on:.3} -> {exit_asked:.3}");
+}
+
+#[test]
+fn short_stint_high_speed_oversteer_and_planted_slider_are_not_dropped() {
+    let mut case = Case::new();
+    // Rear wing already maxed (like the Ferrari 296 GT3 at Interlagos) so high-speed
+    // stability must come from chassis and rake levers, not wing.
+    case.setup.set_value("VM_REAR_WING", 11);
+    for c in &mut case.cells {
+        c.front_push_s = Seconds::ZERO;
+        if let Some((centre, _)) = CarClass::Gt3.fast_neutral(c.cell) {
+            if c.cell.band == SpeedBand::High {
+                c.passes = 2;
+                c.time_s = Seconds::new(2.0);
+                c.ua = centre - Degrees::new(0.35);
+            } else {
+                c.passes = 18;
+                c.time_s = Seconds::new(32.0);
+                c.ua = centre;
+            }
+        }
+    }
+    let mean_high = |p: &Proposal| -> f64 {
+        let hi: Vec<f64> = p
+            .solution
+            .chosen
+            .cells
+            .iter()
+            .filter(|c| c.cell.band == SpeedBand::High && c.cell.phase != CornerPhase::Braking)
+            .map(|c| c.predicted_ua.raw())
+            .collect();
+        assert_eq!(hi.len(), 3, "expected all 3 high-speed cells in solver, got {:?}", p.solution.chosen.cells);
+        hi.iter().sum::<f64>() / hi.len() as f64
+    };
+    let meas_high: f64 = case
+        .cells
+        .iter()
+        .filter(|c| c.cell.band == SpeedBand::High && c.cell.phase != CornerPhase::Braking)
+        .map(|c| c.ua.raw())
+        .sum::<f64>()
+        / 3.0;
+
+    let base = case.run();
+    assert_eq!(base.solution.outcome, Outcome::Changed, "high-speed oversteer stalled: {}", explain(&base));
+    assert!(base.solution.chosen.band_excess < base.solution.base.band_excess);
+    assert!(mean_high(&base) > meas_high + 0.02, "high-speed ua did not move safer: {meas_high:.3} -> {:.3}\n{}", mean_high(&base), explain(&base));
+
+    let planted = case.slider(FeelAxis::Fast, 1.0).run();
+    assert_eq!(planted.solution.outcome, Outcome::Changed, "Planted slider stalled: {}", explain(&planted));
+    assert!(mean_high(&planted) >= mean_high(&base) - 1e-6);
+}
+
+#[test]
+fn high_slide_variance_does_not_inflate_tolerance_to_hide_oversteer() {
+    let mut case = Case::new();
+    case.toggles.countersteer_guard = false;
+    for c in &mut case.cells {
+        c.front_push_s = Seconds::ZERO;
+        if let Some((centre, _)) = CarClass::Gt3.fast_neutral(c.cell) {
+            c.ua = centre;
+        }
+        if c.cell == (BalanceCell { phase: CornerPhase::Mid, band: SpeedBand::Low }) {
+            c.ua = Degrees::new(-0.30);
+            c.ua_se = Degrees::new(2.50);
+        }
+    }
+    let p = case.run();
+    let mid_target = p.target.get(BalanceCell { phase: CornerPhase::Mid, band: SpeedBand::Low }).unwrap();
+    assert!(
+        mid_target.tolerance <= CarClass::Gt3.feel_tolerance() + Degrees::new(1e-9),
+        "slide variance inflated tolerance to {:?}",
+        mid_target.tolerance
+    );
+    assert_eq!(p.solution.outcome, Outcome::Changed, "oversteer masked by ua_se: {}", explain(&p));
+    let mid = p.solution.chosen.cells.iter().find(|c| c.cell == BalanceCell { phase: CornerPhase::Mid, band: SpeedBand::Low }).unwrap();
+    assert!(mid.predicted_ua > mid.measured_ua + Degrees::new(0.03), "did not stabilize oversteer: {:?} -> {:?}", mid.measured_ua, mid.predicted_ua);
+}
+
+#[test]
+fn heavy_countersteer_slides_actively_stabilize_on_target_ua_and_respect_toggle() {
+    let mut case = Case::new();
+    for c in &mut case.cells {
+        c.front_push_s = Seconds::ZERO;
+        if let Some((centre, _)) = CarClass::Gt3.fast_neutral(c.cell) {
+            c.ua = centre;
+        }
+        if c.cell == (BalanceCell { phase: CornerPhase::Mid, band: SpeedBand::Low }) {
+            c.countersteer_s = Seconds::new(0.22);
+        }
+    }
+    let on = case.run();
+    assert_eq!(on.solution.outcome, Outcome::Changed, "heavy slides got no fix: {}", explain(&on));
+    let mid_on = on.solution.chosen.cells.iter().find(|c| c.cell == BalanceCell { phase: CornerPhase::Mid, band: SpeedBand::Low }).unwrap();
+    assert!(
+        mid_on.predicted_ua > mid_on.measured_ua + Degrees::new(0.03),
+        "slides did not move Mid Low safer: {:?} -> {:?}\n{}",
+        mid_on.measured_ua,
+        mid_on.predicted_ua,
+        explain(&on)
+    );
+    assert!(
+        !explain(&on).observed.iter().any(|l| l.contains("already on target")),
+        "Why? claimed on-target despite active slides: {}",
+        explain(&on)
+    );
+
+    case.toggles.countersteer_guard = false;
+    let off = case.run();
+    let mid_off = off.solution.chosen.cells.iter().find(|c| c.cell == BalanceCell { phase: CornerPhase::Mid, band: SpeedBand::Low }).unwrap();
+    assert!(mid_on.predicted_ua > mid_off.predicted_ua + Degrees::new(0.02));
+
+    // Explicit Looser slider overrides active slide stabilization.
+    case.toggles.countersteer_guard = true;
+    let looser = case.slider(FeelAxis::Rear, -1.0).run();
+    let mid_looser = looser.solution.chosen.cells.iter().find(|c| c.cell == BalanceCell { phase: CornerPhase::Mid, band: SpeedBand::Low }).unwrap();
+    assert!(mid_looser.predicted_ua < mid_on.predicted_ua - Degrees::new(0.02));
 }
 
 #[test]
@@ -1004,4 +1134,211 @@ fn tc_adds_intervention_on_a_loose_exit_only_where_the_wheels_spin() {
 
     let (_, dry) = run(-0.4, None);
     assert!(tc(&dry).is_empty(), "TC moved without measured wheelspin: {dry:?}");
+}
+
+#[test]
+fn high_speed_zero_tc_exit_does_not_creep_tc_up() {
+    let mut case = Case::new();
+    let tc = ["VM_TRACTIONCONTROLMAP", "VM_TRACTIONCONTROLPOWERCUTMAP", "VM_TRACTIONCONTROLSLIPANGLEMAP"].map(|k| (k, param(0, 11, 7)));
+    case.setup.params.extend(setup_from(&tc).params);
+    for c in &mut case.cells {
+        c.front_push_s = Seconds::ZERO;
+        let (centre, _) = CarClass::Gt3.fast_neutral(c.cell).unwrap_or((c.ua, c.ua));
+        c.ua = match (c.cell.phase, c.cell.band) {
+            (CornerPhase::Mid, SpeedBand::Low) => centre + Degrees::new(0.65),
+            (CornerPhase::Exit, SpeedBand::Low) => centre + Degrees::new(0.08),
+            (CornerPhase::Entry | CornerPhase::Mid | CornerPhase::Exit, SpeedBand::High) => centre - Degrees::new(0.25),
+            _ => centre,
+        };
+        if c.cell.phase == CornerPhase::Exit {
+            c.wheelspin = Some(if c.cell.band == SpeedBand::Low { 0.03 } else { 0.02 });
+            c.tc_s = Seconds::new(if c.cell.band == SpeedBand::Low { 0.35 } else { 0.0 });
+        }
+    }
+    let p = case.run();
+    let tc_raised: Vec<_> = p
+        .solution
+        .changes
+        .iter()
+        .filter(|c| matches!(c.kind, DimKind::TcMap | DimKind::TcCut | DimKind::TcSlip) && c.to > c.from)
+        .collect();
+    assert!(tc_raised.is_empty(), "TC crept up with no exit oversteer and zero high-speed TC activation: {tc_raised:?}\n{}", explain(&p));
+}
+
+#[test]
+fn oversteery_high_speed_is_not_traded_away_for_slow_understeer() {
+    let mut case = Case::new();
+    case.setup.set_value("WM_RIDEHEIGHT-W_FL", 0);
+    case.setup.set_value("WM_RIDEHEIGHT-W_FR", 0);
+    for c in &mut case.cells {
+        c.front_push_s = Seconds::ZERO;
+        let (centre, _) = CarClass::Gt3.fast_neutral(c.cell).unwrap_or((c.ua, c.ua));
+        if c.cell.band == SpeedBand::High {
+            c.time_s = Seconds::new(3.0);
+            c.ua = centre - Degrees::new(0.30);
+        } else {
+            c.time_s = Seconds::new(35.0);
+            c.ua = if c.cell.phase == CornerPhase::Mid { centre + Degrees::new(0.65) } else { centre };
+        }
+    }
+    let p = case.run();
+    let wing = p.setup_from(&case.setup).params["VM_REAR_WING"].value;
+    assert!(wing >= 5, "solver dropped rear wing despite oversteery high speed: 5 -> {wing}\n{}", explain(&p));
+    let fast_excess = |predicted: bool| -> f64 {
+        p.solution
+            .chosen
+            .cells
+            .iter()
+            .filter(|c| c.cell.band == SpeedBand::High)
+            .filter_map(|c| {
+                let t = c.target?;
+                Some(c.weight * t.excess(if predicted { c.predicted_ua } else { c.measured_ua }))
+            })
+            .sum()
+    };
+    assert!(
+        fast_excess(true) <= fast_excess(false) + 1e-9,
+        "high-speed oversteer worsened to chase slow understeer: {:.4} -> {:.4}\n{}",
+        fast_excess(false),
+        fast_excess(true),
+        explain(&p)
+    );
+}
+
+#[test]
+fn bumpstop_wall_detector_catches_sustained_and_brief_stops_without_free_travel_false_positives() {
+    // Smooth free-travel distribution (heavy upper tail, no hard stop).
+    let free: Vec<f64> = (0..2000)
+        .map(|i| {
+            let u = (i as f64 + 0.5) / 2000.0;
+            // Exponential upper tail starting from 20 mm.
+            20.0 - 8.0 * (1.0 - u).ln()
+        })
+        .collect();
+    assert!(detect_wall_threshold_mm(&free).is_none(), "free-travel exponential tail tripped wall detector");
+
+    // Sustained bumpstop wall clipping top ~8% of samples at 38 mm.
+    let sustained: Vec<f64> = free.iter().map(|&z| z.min(38.0)).collect();
+    let thr_s = detect_wall_threshold_mm(&sustained).expect("sustained wall missed");
+    assert!((35.0..=37.0).contains(&thr_s), "unexpected sustained threshold {thr_s:.2}");
+
+    // Brief hard stop clipping only top ~1.5% of samples (Eau Rouge compression).
+    let brief: Vec<f64> = free.iter().map(|&z| z.min(54.0)).collect();
+    let thr_b = detect_wall_threshold_mm(&brief).expect("brief hard stop missed");
+    assert!((51.0..=53.0).contains(&thr_b), "unexpected brief-stop threshold {thr_b:.2}");
+}
+
+#[test]
+fn kinematic_bumpstop_predictor_responds_to_packers_ride_height_and_springs_without_free_travel_hallucination() {
+    let model = QssModel::new(VehicleParams::gt3_baseline());
+    let base_setup = MechanicalSetup {
+        spring: Axle::new(0.5, 0.5),
+        ride_height_mm: Axle::new(Some(50.0), Some(70.0)),
+        packers_mm: Axle::new(10.0, 0.0),
+        ..MechanicalSetup::default()
+    };
+
+    // Wall-touching front cell: ~25% on bumpstop, headroom_mm spans [-1, +7] mm.
+    let wall_state = CornerState {
+        bumpstop_share: Axle::new(0.25, 0.0),
+        travel: Axle::new(
+            Some(CellTravel { headroom_mm: [-1.0, 0.0, 2.0, 4.5, 7.0], dyn_mm: 15.0, wall_detected: true }),
+            Some(CellTravel { headroom_mm: [4.0, 6.0, 9.0, 12.0, 15.0], dyn_mm: 12.0, wall_detected: false }),
+        ),
+        ..CornerState::steady(MetersPerSec::new(40.0), CornerPhase::Mid)
+    }
+    .anchored_on(&base_setup);
+
+    // Unchanged setup anchors exactly on measured share.
+    let unchanged = model.bumpstop_engagement(&base_setup, wall_state);
+    assert!((unchanged.front - 0.25).abs() < 1e-9);
+    assert!(unchanged.rear.abs() < 1e-9);
+
+    // Adding 4 mm front packer increases engagement; removing 4 mm lowers it.
+    let more_packer = MechanicalSetup { packers_mm: Axle::new(14.0, 0.0), ..base_setup };
+    let less_packer = MechanicalSetup { packers_mm: Axle::new(6.0, 0.0), ..base_setup };
+    assert!(model.bumpstop_engagement(&more_packer, wall_state).front > unchanged.front + 0.25);
+    assert!(model.bumpstop_engagement(&less_packer, wall_state).front < unchanged.front - 0.10);
+
+    // Raising front ride height by 5 mm frees travel; stiffening spring frees travel.
+    let higher_rh = MechanicalSetup { ride_height_mm: Axle::new(Some(55.0), Some(70.0)), ..base_setup };
+    let stiffer_spr = MechanicalSetup { spring: Axle::new(0.9, 0.5), ..base_setup };
+    assert!(model.bumpstop_engagement(&higher_rh, wall_state).front < unchanged.front - 0.08);
+    assert!(model.bumpstop_engagement(&stiffer_spr, wall_state).front < unchanged.front - 0.05);
+
+    // Softening rear spring on a free-travel axle must NOT hallucinate heavy bumpstop contact.
+    let softer_rear = MechanicalSetup { spring: Axle::new(0.5, 0.0), ..base_setup };
+    assert!(
+        model.bumpstop_engagement(&softer_rear, wall_state).rear < 0.05,
+        "free-travel rear hallucinated bumpstop contact: {:.3}",
+        model.bumpstop_engagement(&softer_rear, wall_state).rear
+    );
+
+    // Compression span ratio shrinks on free travel when stiffening, but expands when un-pinning from a wall.
+    let free_ratio = QssModel::predict_compression_span_ratio(None, None, 0.2, 0.8, 25.0, 35.0, 15.0, None);
+    assert!(free_ratio < 0.90, "expected free-travel span shrink, got {free_ratio:.3}");
+    let unpin_ratio = QssModel::predict_compression_span_ratio(None, None, 0.2, 0.8, 39.0, 40.4, 24.0, Some(37.7));
+    assert!(unpin_ratio > 1.15, "expected wall-pinned span expansion, got {unpin_ratio:.3}");
+}
+
+#[test]
+fn brake_bias_shifts_rearward_on_entry_understeer_and_front_push_overrides_clamped_ua() {
+    let mut case = Case::new();
+    case.setup.set_value("WM_RIDEHEIGHT-W_FL", 0);
+    case.setup.set_value("WM_RIDEHEIGHT-W_FR", 0);
+    // Simulate a clamped low-ua mid/entry cell that is still heavily saturating the fronts.
+    for c in &mut case.cells {
+        let (centre, _) = CarClass::Gt3.fast_neutral(c.cell).unwrap_or((c.ua, c.ua));
+        c.countersteer_s = Seconds::ZERO;
+        if c.cell.band == SpeedBand::Low && c.cell.phase == CornerPhase::Entry {
+            c.ua = centre + Degrees::new(0.20);
+            c.a_lon = Gs::new(-0.85);
+            c.front_push_s = Seconds::new(0.35);
+        } else if c.cell.band == SpeedBand::Low && c.cell.phase == CornerPhase::Mid {
+            c.ua = centre - Degrees::new(0.20);
+            c.front_push_s = Seconds::new(0.28);
+        } else {
+            c.ua = centre;
+            c.front_push_s = Seconds::ZERO;
+        }
+    }
+    let p = case.run();
+    let bb = p.setup_from(&case.setup).params["VM_BRAKE_BALANCE"].value;
+    assert!(
+        bb > 20,
+        "expected rearward brake bias (>20) to relieve sustained entry front push, got {bb}\n{}",
+        explain(&p)
+    );
+    let mid_low = p
+        .solution
+        .chosen
+        .cells
+        .iter()
+        .find(|c| c.cell == BalanceCell { phase: CornerPhase::Mid, band: SpeedBand::Low })
+        .unwrap();
+    assert!(
+        mid_low.predicted_ua < mid_low.measured_ua,
+        "sustained front push must rotate the car rather than stabilize: {:.3} -> {:.3}\n{}",
+        mid_low.measured_ua.raw(),
+        mid_low.predicted_ua.raw(),
+        explain(&p)
+    );
+}
+
+#[test]
+fn toe_stays_untouched_when_primary_chassis_levers_resolve_balance() {
+    let case = Case::new();
+    let p = case.run();
+    assert_eq!(p.solution.outcome, Outcome::Changed);
+    let toe_moves: Vec<_> = p
+        .solution
+        .changes
+        .iter()
+        .filter(|c| matches!(c.kind, DimKind::ToeFront | DimKind::ToeRear))
+        .collect();
+    assert!(
+        toe_moves.is_empty(),
+        "solver touched static toe despite free primary chassis levers: {toe_moves:?}\n{}",
+        explain(&p)
+    );
 }

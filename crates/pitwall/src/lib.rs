@@ -83,14 +83,106 @@ mod tests {
         };
         let sweep: Vec<f64> = (0..=30).map(|k| lat_at(-0.1 * k as f64)).collect();
         assert!(sweep.iter().all(|g| g.is_finite() && *g > 0.0), "{sweep:?}");
-        assert!(sweep.windows(2).all(|w| w[1] <= w[0] + 1e-9), "not monotone: {sweep:?}");
+        // Past light nose-loading trail-braking (-0.2 g), friction-circle demand
+        // reduces lateral capacity monotonically all the way to -3.0 g.
+        assert!(sweep[2..].windows(2).all(|w| w[1] <= w[0] + 1e-9), "not monotone past -0.2 g: {sweep:?}");
+        assert!(lat_at(-1.5) < lat_at(0.0) - 0.02);
 
-        // Straight-line braking spends no lateral grip on the friction circle.
-        let braking = |a_lon: f64| {
-            let state = CornerState { a_lon: Gs::new(a_lon), ..CornerState::steady(MetersPerSec::from_kmh(150.0), CornerPhase::Braking) };
-            model.evaluate(&setup, state).max_lat_g.raw()
+        // Straight-line braking spends no lateral grip on the friction circle
+        // and carries zero kinematic cornering understeer.
+        let braking_state = |a_lon: f64| CornerState {
+            a_lon: Gs::new(a_lon),
+            ..CornerState::steady(MetersPerSec::from_kmh(150.0), CornerPhase::Braking)
         };
-        assert!(braking(-1.5) > lat_at(-1.5));
+        let p_brk = model.evaluate(&setup, braking_state(-1.5));
+        assert!(p_brk.max_lat_g.raw() > lat_at(-1.5));
+        assert_eq!(p_brk.understeer, Degrees::ZERO);
+    }
+
+    #[test]
+    fn qss_detached_arb_and_packers_shift_lltd_and_balance() {
+        use crate::setup::CarSetup;
+        let model = QssModel::new(VehicleParams::gt3_baseline());
+        let connected = CarSetup::from_lmu_json(
+            r#"{"VM_FRONT_ANTISWAY": {"available": true, "minValue": 0, "maxValue": 8, "value": 1, "stringValue": "P1"}}"#,
+        )
+        .unwrap()
+        .mechanical_vector();
+        let detached = CarSetup::from_lmu_json(
+            r#"{"VM_FRONT_ANTISWAY": {"available": true, "minValue": 0, "maxValue": 8, "value": 0, "stringValue": "Detached"}}"#,
+        )
+        .unwrap()
+        .mechanical_vector();
+        assert!(detached.arb_detached.front && !connected.arb_detached.front);
+        let state = CornerState::steady(MetersPerSec::from_kmh(110.0), CornerPhase::Mid);
+        let p_conn = model.evaluate(&connected, state);
+        let p_det = model.evaluate(&detached, state);
+        assert!(p_det.lltd_front < p_conn.lltd_front - 0.05);
+        assert!(p_det.understeer < p_conn.understeer - Degrees::new(0.05));
+
+        let mut with_packers = connected;
+        with_packers.packers_mm.front = 12.0;
+        let p_pkr = model.evaluate(&with_packers, state);
+        assert!(p_pkr.lltd_front > p_conn.lltd_front);
+        assert!(p_pkr.understeer > p_conn.understeer);
+    }
+
+    #[test]
+    fn qss_heave_pitch_and_mechanical_rake_act_across_speed_bands() {
+        let model = QssModel::new(VehicleParams::lmp2_elms_baseline());
+        let base = MechanicalSetup {
+            spring_n_mm: crate::chassis::Axle::new(Some(150.0), Some(150.0)),
+            third_spring: crate::chassis::Axle::new(Some(0.5), Some(0.5)),
+            ride_height_mm: crate::chassis::Axle::new(Some(45.0), Some(65.0)),
+            ..MechanicalSetup::default()
+        };
+        // Stiffening front 3rd spring holds the nose up under downforce (less dynamic rake -> more high-speed understeer)
+        // without changing low-speed roll stiffness.
+        let mut stiff_3rd = base;
+        stiff_3rd.third_spring.front = Some(1.0);
+        let slow = CornerState::steady(MetersPerSec::from_kmh(70.0), CornerPhase::Mid);
+        let fast = CornerState::steady(MetersPerSec::from_kmh(220.0), CornerPhase::Mid);
+        let dua_slow = (model.evaluate(&stiff_3rd, slow).understeer - model.evaluate(&base, slow).understeer).raw();
+        let dua_fast = (model.evaluate(&stiff_3rd, fast).understeer - model.evaluate(&base, fast).understeer).raw();
+        assert!(dua_fast > dua_slow + 0.02, "front 3rd spring should add more high-speed push than low-speed: slow={dua_slow:+.4}, fast={dua_fast:+.4}");
+
+        // Higher static rake reduces understeer at both low speed (mechanical LLTD) and high speed (aero CoP).
+        let gt3 = QssModel::new(VehicleParams::gt3_baseline());
+        let mut more_rake = base;
+        more_rake.ride_height_mm.rear = Some(75.0);
+        let r_slow = (gt3.evaluate(&more_rake, slow).understeer - gt3.evaluate(&base, slow).understeer).raw();
+        let r_fast = (gt3.evaluate(&more_rake, fast).understeer - gt3.evaluate(&base, fast).understeer).raw();
+        assert!(r_slow < -0.01 && r_fast < r_slow, "rake should rotate at slow ({r_slow:+.4}) and more at fast ({r_fast:+.4})");
+    }
+
+    #[test]
+    fn qss_slow_exit_traction_combines_friction_circle_power_and_camber() {
+        let model = QssModel::new(VehicleParams::gt3_baseline());
+        let base = MechanicalSetup {
+            camber_deg: crate::chassis::Axle::new(Some(-3.2), Some(-2.5)),
+            ..MechanicalSetup::default()
+        };
+        let exit_lo = CornerState { a_lat: Gs::new(0.8), ..CornerState::steady(MetersPerSec::from_kmh(85.0), CornerPhase::Exit) };
+        let exit_hi_lat = CornerState { a_lat: Gs::new(1.5), ..exit_lo };
+        let exit_faster = CornerState { speed: MetersPerSec::from_kmh(130.0), ..exit_lo };
+        let t_base = model.evaluate(&base, exit_lo).traction_g;
+        assert!(model.evaluate(&base, exit_hi_lat).traction_g < t_base, "higher lateral demand must cut exit traction");
+        assert!(model.evaluate(&base, exit_faster).traction_g < t_base, "higher exit speed must cut power-limited acceleration");
+
+        let mut flatter_rear = base;
+        flatter_rear.camber_deg.rear = Some(-1.5);
+        assert!(model.evaluate(&flatter_rear, exit_lo).traction_g > t_base, "less negative rear camber must aid longitudinal traction");
+    }
+
+    #[test]
+    fn qss_gt3_wing_drag_matches_realistic_top_speed_swing() {
+        let model = QssModel::new(VehicleParams::gt3_baseline());
+        let lo_wing = MechanicalSetup { wing: 0.0, ..MechanicalSetup::default() };
+        let hi_wing = MechanicalSetup { wing: 1.0, ..MechanicalSetup::default() };
+        let ratio = model.drag_ratio(&hi_wing, &lo_wing);
+        let dv_kmh = 255.0 * (ratio.powf(-1.0 / 3.0) - 1.0);
+        // Real LMU GT3 full wing range shifts v_max by ~3-5 km/h (Cd*A swing ~4-5%).
+        assert!((-5.5..=-2.5).contains(&dv_kmh), "unrealistic GT3 full-wing v_max swing: {dv_kmh:+.2} km/h");
     }
 
     #[test]

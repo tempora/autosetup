@@ -34,7 +34,7 @@ const MAX_SWEEPS: usize = 25;
 const MIN_IMPROVEMENT: f64 = 1e-9;
 pub const MIN_TERM_GAIN: f64 = 1e-3;
 pub const DEFAULT_FOLDS: usize = 5;
-pub const LAMBDAS: [f64; 4] = [0.03, 0.1, 0.3, 1.0];
+pub const LAMBDAS: [f64; 5] = [0.03, 0.1, 0.3, 1.0, 3.0];
 pub const UA_MARGIN_DEG: f64 = 0.005;
 pub const TRACTION_MARGIN_G: f64 = 0.002;
 // Share of apex speed the model must beat NoChange by.
@@ -63,14 +63,16 @@ macro_rules! knobs {
 }
 
 knobs! {
-    understeer_gain_deg in (0.5, 12.0),
-    diff_gain_deg in (0.0, 2.0),
+    understeer_gain_deg in (0.5, 14.0),
+    diff_gain_deg in (0.0, 1.5),
     mu_nominal in (1.2, 2.2),
     load_sensitivity in (0.06, 0.30),
     cg_height_m in (0.20, 0.60),
     aero_cl_a in (0.3, 3.5),
     aero_front_base in (0.35, 0.55),
-    aero_rake_gain in (0.0, 0.25),
+    aero_rake_gain in (0.0, 0.30),
+    aero_wing_balance_gain in (-0.35, 0.0),
+    rake_mech_lltd_gain in (0.0, 0.18),
     tc_map_gain_deg in (0.0, 1.5),
     tc_cut_gain_deg in (0.0, 1.5),
     tc_slip_gain_deg in (0.0, 1.5),

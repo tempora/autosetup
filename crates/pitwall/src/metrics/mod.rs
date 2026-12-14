@@ -22,7 +22,7 @@ pub(crate) mod tests;
 
 use serde::{Deserialize, Serialize};
 
-use crate::chassis::CarClass;
+use crate::chassis::{Axle, CarClass};
 use crate::telemetry::{check_channel_rates, SessionMeta, TelemetryError, TelemetrySource};
 use balance::{aggregate, observe, CellStats, PhaseObs, SampleBalance};
 use corners::{corner_map, passes, Corner};
@@ -34,7 +34,7 @@ const SLOW_PASS: f64 = 0.9;
 const MIN_STINT_S: f64 = 10.0;
 
 // Bump whenever analysis output changes: stored stints of another version are re-analysed.
-pub const METRICS_VERSION: i32 = 8;
+pub const METRICS_VERSION: i32 = 9;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StintMetrics {
@@ -73,6 +73,15 @@ pub fn analyse_stint<S: TelemetrySource + ?Sized>(src: &S, vehicle: Option<&str>
 
     let per = SampleBalance::compute(&sig, &geometry);
     let kerb_grid = susp.kerb_on_grid(&sig.t);
+    let bumpstop_thresholds = susp.corner_bumpstop_thresholds(&laps);
+    let bumpstop_grid = susp.bumpstop_on_grid(&sig.t, bumpstop_thresholds);
+    let p998 = susp.off_kerb_p998_mm(&laps);
+    let z0 = susp.static_sag_mm(&sig, &laps);
+    let travel_grid = susp.travel_on_grid(&sig.t, bumpstop_thresholds, p998, z0);
+    let wall_detected = Axle::new(
+        bumpstop_thresholds.fl.is_some() || bumpstop_thresholds.fr.is_some(),
+        bumpstop_thresholds.rl.is_some() || bumpstop_thresholds.rr.is_some(),
+    );
     let corners = corner_map(&sig, &laps);
 
     let raw: Vec<(PhaseObs, f64)> = laps
@@ -85,7 +94,9 @@ pub fn analyse_stint<S: TelemetrySource + ?Sized>(src: &S, vehicle: Option<&str>
                 .into_iter()
                 .flat_map(|p| {
                     let speed = stats::mean(&sig.speed[p.idx.clone()]).unwrap_or(0.0);
-                    observe(&sig, &per, &p, seq, &kerb_grid).into_iter().map(move |o| (o, speed))
+                    observe(&sig, &per, &p, seq, &kerb_grid, &bumpstop_grid, &travel_grid, wall_detected)
+                        .into_iter()
+                        .map(move |o| (o, speed))
                 })
                 .collect::<Vec<_>>()
         })
@@ -100,13 +111,15 @@ pub fn analyse_stint<S: TelemetrySource + ?Sized>(src: &S, vehicle: Option<&str>
         .collect();
 
     let kerb_events = kerb_events(&susp, &sig, &laps, &per.yaw_error(&sig), geometry.wheelbase);
+    let mut summary = summary::summarise(&sig, &per, &laps, &meta.setup);
+    summary.corner_bumpstop = susp.corner_bumpstop_shares(&laps, bumpstop_thresholds);
     Ok(StintMetrics {
         class,
         geometry,
         cells: aggregate(&observations),
         dampers: damper_metrics(&susp, &laps, class.damper_knee()),
         kerbs: summarise_kerbs(&kerb_events),
-        summary: summary::summarise(&sig, &per, &laps, &meta.setup),
+        summary,
         kerb_events,
         laps,
         corners,
