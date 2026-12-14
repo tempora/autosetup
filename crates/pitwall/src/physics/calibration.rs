@@ -49,7 +49,6 @@ impl CalibrationSet {
                     diff: true,
                     longitudinal_transfer: true,
                     friction_circle: true,
-                    damper_pitch: true,
                     ..c.terms
                 };
                 (QssModel::with_terms(params, terms), c.verification())

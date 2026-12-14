@@ -62,12 +62,15 @@ const STRAIGHT_V_EFF: f64 = 0.55;
 // Exit-drive pace loss per unit normalised TC increase at TC_WHEELSPIN_REF so
 // raising TC carries a real power-cut cost instead of acting as a free crutch.
 const TC_EXIT_PACE_COST: f64 = 0.04;
+// Maximum distinct settings moved in a single proposal so the solver makes
+// focused, track-testable steps rather than changing 10+ levers at once.
+const MAX_PROPOSAL_DIMS: usize = 5;
 const MAX_STEPS: usize = 25;
 pub const HINT_MIN: f64 = 0.003;
 pub const COUNTERSTEER_S_PER_PASS: f64 = 0.05;
-// Minimum per-pass front-tyre saturation duration before treating the cell as
-// actively understeering even when kinematic ua sits below the class window.
-pub const FRONT_PUSH_S_PER_PASS: f64 = 0.08;
+// Minimum per-pass front-tyre saturation duration before treating a clean
+// front-limited cell as actively pushing (above the ~0.19s LMU median).
+pub const FRONT_PUSH_S_PER_PASS: f64 = 0.25;
 // Minimum extra rotation (deg) on a sliding cell before Gate::Countersteer
 // blocks a candidate, so tiny cross-talk does not veto entry-focused moves.
 const COUNTERSTEER_MARGIN_DEG: f64 = 0.015;
@@ -76,12 +79,11 @@ const COUNTERSTEER_MARGIN_DEG: f64 = 0.015;
 const SLIDE_FLOOR_DEG: f64 = 0.05;
 const SLIDE_GAIN_DEG_PER_S: f64 = 1.25;
 const SLIDE_MAX_DEG: f64 = 0.30;
-// Extra rotation (-ua deg) demanded on a cell with sustained front tyre push
-// (front_push_s > FRONT_PUSH_S_PER_PASS and no active countersteer) when the
-// driver did not ask for more stability there.
+// Extra rotation (-ua deg) demanded on a cell with sustained, clean front tyre
+// push when kinematic ua sits inside or below the class window.
 const PUSH_FLOOR_DEG: f64 = 0.05;
-const PUSH_GAIN_DEG_PER_S: f64 = 0.80;
-const PUSH_MAX_DEG: f64 = 0.25;
+const PUSH_GAIN_DEG_PER_S: f64 = 1.00;
+const PUSH_MAX_DEG: f64 = 0.18;
 
 // Cost of moving from `from` to `to`: per click, per setting touched, plus
 // alignment reluctance on static toe dims.
@@ -268,8 +270,10 @@ struct PreparedCell {
     measured_lat: Gs,
     v_min: MetersPerSec,
     countersteer_s: f64,
+    tc_s: f64,
     p0_ua: Degrees,
     p0_lat: Gs,
+    p0_traction: Gs,
     target: Option<CellTarget>,
     axis_mask: u8,
     guard_countersteer: bool,
@@ -287,6 +291,12 @@ struct SolveCtx {
     undrivable_steps: Vec<Option<i32>>,
     tc_mask: u32,
     toe_mask: u32,
+    rear_arb_idx: Option<usize>,
+    forbid_stiff_rear_arb: bool,
+    front_spring_idx: Option<usize>,
+    rear_spring_idx: Option<usize>,
+    front_on_stops: bool,
+    rear_on_stops: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -350,12 +360,14 @@ impl<M: MechanicalModel> Solver<'_, M> {
                     }
                 } else if c.cell.phase != CornerPhase::Braking
                     && c.front_push_s.raw() > FRONT_PUSH_S_PER_PASS
-                    && c.countersteer_s.raw() <= COUNTERSTEER_S_PER_PASS
+                    && c.countersteer_s.raw() < 0.02
+                    && c.yaw_overshoot_s.raw() < 0.04
+                    && c.limit_bias().raw() > 0.50
+                    && c.bumpstop_share().front < 0.25
                     && !asked_stability
                 {
-                    // Sustained front tyre saturation means the front is pushing
-                    // even if kinematic ua sits below the class window (e.g.
-                    // overdrive clamping or car-specific steering ratio).
+                    // Sustained, clean front tyre saturation means the front is pushing
+                    // even if kinematic ua sits inside or below the class window.
                     if let Some(t) = target.as_mut() {
                         let extra = (PUSH_FLOOR_DEG
                             + PUSH_GAIN_DEG_PER_S * (c.front_push_s.raw() - FRONT_PUSH_S_PER_PASS))
@@ -371,8 +383,10 @@ impl<M: MechanicalModel> Solver<'_, M> {
                     measured_lat: c.a_lat_p95,
                     v_min: c.v_min,
                     countersteer_s: c.countersteer_s.raw(),
+                    tc_s: c.tc_s.raw(),
                     p0_ua: p0.understeer,
                     p0_lat: p0.max_lat_g,
+                    p0_traction: p0.traction_g,
                     target,
                     axis_mask,
                     guard_countersteer,
@@ -434,13 +448,25 @@ impl<M: MechanicalModel> Solver<'_, M> {
         };
         let mut tc_mask = 0u32;
         let mut toe_mask = 0u32;
+        let mut rear_arb_idx = None;
+        let mut front_spring_idx = None;
+        let mut rear_spring_idx = None;
         for (i, d) in self.space.dims.iter().enumerate() {
-            if matches!(d.kind, DimKind::TcMap | DimKind::TcCut | DimKind::TcSlip) {
-                tc_mask |= 1 << i;
-            } else if matches!(d.kind, DimKind::ToeFront | DimKind::ToeRear) {
-                toe_mask |= 1 << i;
+            match d.kind {
+                DimKind::TcMap | DimKind::TcCut | DimKind::TcSlip => tc_mask |= 1 << i,
+                DimKind::ToeFront | DimKind::ToeRear => toe_mask |= 1 << i,
+                DimKind::ArbRear => rear_arb_idx = Some(i),
+                DimKind::SpringFront => front_spring_idx = Some(i),
+                DimKind::SpringRear => rear_spring_idx = Some(i),
+                _ => {}
             }
         }
+        let forbid_stiff_rear_arb = self.target.sliders.rear.raw() > 1e-9
+            || cells.iter().any(|c| c.cell.phase == CornerPhase::Exit && c.guard_countersteer);
+        let front_on_stops = self.summary.corner_bumpstop.front >= 0.08
+            || cells.iter().any(|c| c.state.bumpstop_share.front >= 0.25);
+        let rear_on_stops = self.summary.corner_bumpstop.rear >= 0.08
+            || cells.iter().any(|c| c.state.bumpstop_share.rear >= 0.25);
         let mut ctx = SolveCtx {
             base_idx,
             driven_mv,
@@ -453,6 +479,12 @@ impl<M: MechanicalModel> Solver<'_, M> {
             undrivable_steps,
             tc_mask,
             toe_mask,
+            rear_arb_idx,
+            forbid_stiff_rear_arb,
+            front_spring_idx,
+            rear_spring_idx,
+            front_on_stops,
+            rear_on_stops,
         };
         let (base_eval, base_axis) = self.eval_inner(&ctx, &ctx.base_idx, false);
         ctx.base_excess_all = base_eval.band_excess;
@@ -492,6 +524,10 @@ impl<M: MechanicalModel> Solver<'_, M> {
             if c.cell.phase != CornerPhase::Braking && c.measured_lat.raw() > 0.0 {
                 corner_saved += c.weight / ctx.cornering * 0.5 * ((predicted_lat - c.measured_lat) / c.measured_lat);
             }
+            if c.cell.phase == CornerPhase::Exit && c.p0_traction.raw() > 0.0 {
+                let trac_w = if c.countersteer_s > 0.04 || c.tc_s > 0.20 { 0.50 } else { 0.25 };
+                corner_saved += (c.weight / ctx.cornering) * trac_w * ((p1.traction_g - c.p0_traction) / c.p0_traction);
+            }
             if c.cell.phase == CornerPhase::Exit && c.state.wheelspin > 0.0 && tc_delta.abs() > 1e-9 {
                 let spin_scale = (c.state.wheelspin / TC_WHEELSPIN_REF).min(2.0);
                 tc_pace -= (c.weight / ctx.cornering) * spin_scale * TC_EXIT_PACE_COST * tc_delta;
@@ -499,6 +535,9 @@ impl<M: MechanicalModel> Solver<'_, M> {
             if c.guard_countersteer && predicted_ua < c.measured_ua - Degrees::new(COUNTERSTEER_MARGIN_DEG) {
                 countersteer_failed = true;
             }
+        }
+        if ctx.forbid_stiff_rear_arb && ctx.rear_arb_idx.is_some_and(|i| cand[i] > ctx.base_idx[i]) {
+            countersteer_failed = true;
         }
 
         let drag_ratio = self.model.drag_ratio(&cand_mv, &ctx.driven_mv);
@@ -730,6 +769,15 @@ impl<M: MechanicalModel> Solver<'_, M> {
         for step_idx in 0..MAX_STEPS {
             let mut best: Option<(CandKey, FastEval)> = None;
             self.space.for_each_neighbour(&cur_key[..n], |c| {
+                let changed_dims = ctx.base_idx.iter().zip(c).filter(|(a, b)| a != b).count();
+                if changed_dims > MAX_PROPOSAL_DIMS {
+                    return;
+                }
+                if (ctx.front_on_stops && ctx.front_spring_idx.is_some_and(|i| c[i] < ctx.base_idx[i]))
+                    || (ctx.rear_on_stops && ctx.rear_spring_idx.is_some_and(|i| c[i] < ctx.base_idx[i]))
+                {
+                    return;
+                }
                 let key = cand_key(c);
                 if !seen.insert(key) {
                     return;

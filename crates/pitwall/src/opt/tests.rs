@@ -1424,3 +1424,79 @@ fn fine_diff_preload_and_brake_bias_racks_use_physical_step_sizes() {
     cbb[cspace.dims.iter().position(|d| d.kind == DimKind::BrakeBias).unwrap()] += 1;
     assert!((cbase_mv.brake_bias_front.unwrap() - cspace.mechanical(&cbb).brake_bias_front.unwrap() - 0.0045).abs() < 1e-9);
 }
+
+#[test]
+fn fast_dampers_respect_minimum_floor_and_do_not_drain_on_single_stint() {
+    // One stint with no kerb instability must not blindly slash fast bump/rebound on priors alone.
+    let single = Case::new().run();
+    let fast_softened: Vec<_> = single
+        .dampers
+        .changes
+        .iter()
+        .filter(|c| c.setting.is_fast() && c.to < c.from)
+        .collect();
+    assert!(fast_softened.is_empty(), "single stint slashed fast dampers on prior alone: {fast_softened:?}");
+
+    // Even with kerbs_unstable flagged, dampers near the bottom of their range never drop to 0 (soft).
+    let mut low = Case::new();
+    for k in ["WM_FASTBUMP-W_FL", "WM_FASTBUMP-W_FR", "WM_FASTBUMP-W_RL", "WM_FASTBUMP-W_RR",
+              "WM_FASTREBOUND-W_FL", "WM_FASTREBOUND-W_FR", "WM_FASTREBOUND-W_RL", "WM_FASTREBOUND-W_RR"] {
+        low.setup.set_value(k, 2);
+    }
+    low.damper_history = vec![damper_stint(low.setup.clone(), &usual_damper_values())];
+    low.flags.kerbs_unstable = true;
+    let p = low.run();
+    for c in &p.dampers.changes {
+        if c.setting.family != Family::Packers {
+            assert!(c.to >= 2, "damper softened below minimum floor: {c:?}");
+        }
+    }
+}
+
+#[test]
+fn safer_rear_and_exit_slides_never_stiffen_rear_arb() {
+    let mut case = Case::new().slider(FeelAxis::Rear, 1.0);
+    for c in &mut case.cells {
+        if c.cell.phase == CornerPhase::Entry {
+            c.front_push_s = Seconds::new(0.20);
+        } else if c.cell.phase == CornerPhase::Exit && c.cell.band == SpeedBand::Low {
+            c.countersteer_s = Seconds::new(0.12);
+            c.tc_s = Seconds::new(0.45);
+        }
+    }
+    let p = case.run();
+    let out = p.setup_from(&case.setup);
+    assert!(
+        out.params["VM_REAR_ANTISWAY"].value <= 5,
+        "rear ARB stiffened despite safer slider and exit countersteer: 5 -> {}\n{}",
+        out.params["VM_REAR_ANTISWAY"].value,
+        explain(&p)
+    );
+    assert!(p.solution.rejected.get(&Gate::Countersteer).copied().unwrap_or(0) > 0);
+}
+
+#[test]
+fn heavy_front_bumpstop_contact_blocks_softening_front_springs_and_caps_proposal_dims() {
+    let mut case = Case::new();
+    case.summary.corner_bumpstop = Axle::new(0.12, 0.0);
+    for c in &mut case.cells {
+        if c.cell.phase != CornerPhase::Braking {
+            c.front_bumpstop_s = Seconds::new(0.40 * (c.time_s.raw() / c.passes as f64));
+        }
+    }
+    let p = case.run();
+    let out = p.setup_from(&case.setup);
+    assert!(
+        out.params["WM_SPRING-W_FL"].value >= 5,
+        "softened front spring while riding front bumpstops: 5 -> {}\n{}",
+        out.params["WM_SPRING-W_FL"].value,
+        explain(&p)
+    );
+    assert!(
+        p.solution.changes.len() <= 5,
+        "proposal changed too many settings at once ({}): {:?}\n{}",
+        p.solution.changes.len(),
+        p.solution.changes,
+        explain(&p)
+    );
+}

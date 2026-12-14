@@ -50,8 +50,11 @@ const MIN_P90_EVENTS: usize = 4;
 const KERB_MARGIN: f64 = 0.5;
 const KERB_WEIGHT: f64 = 0.5;
 const KERB_WEIGHT_UNSTABLE: f64 = 2.0;
-const MAX_CLICKS: i32 = 3;
+const MAX_CLICKS: i32 = 2;
 const MAX_PACKER_CLICKS: i32 = 2;
+// Never soften a bump or rebound damper below 20% of its range so the car
+// keeps enough damping to avoid bouncing off bumps and bumpstops.
+const MIN_DAMPER_SHARE: f64 = 0.20;
 const MIN_GAIN: f64 = 0.1;
 const EXPLORE: f64 = 0.3;
 const EXPLORE_VALUES: usize = 3;
@@ -196,16 +199,19 @@ impl Setting {
             (Family::SlowBump | Family::SlowRebound, Metric::KneeFront | Metric::KneeRear) if same => (-0.5, 1.5),
             (Family::SlowBump | Family::SlowRebound, Metric::PitchDeg | Metric::HeaveMm) => (-0.5, 1.0),
             (Family::SlowBump | Family::SlowRebound, Metric::PeakLoad | Metric::AirtimeS | Metric::YawDist) => (0.0, 0.5),
-            (Family::FastBump | Family::FastRebound, Metric::CvFront | Metric::CvRear) if same => (0.2, 0.5),
+            (Family::FastBump | Family::FastRebound, Metric::CvFront | Metric::CvRear) if same => (0.0, 0.8),
             (Family::FastBump | Family::FastRebound, Metric::SymFront | Metric::SymRear | Metric::KneeFront | Metric::KneeRear) if same => (0.0, 0.5),
-            // Stiffer fast bump: the kerb goes into the car.
-            (Family::FastBump, Metric::PeakLoad) => (1.0, 2.0),
-            (Family::FastBump, Metric::PitchDeg | Metric::HeaveMm | Metric::YawDist | Metric::AirtimeS) => (0.5, 2.0),
-            // Stiffer fast rebound: the wheel comes back down slower after it.
-            (Family::FastRebound, Metric::AirtimeS) => (1.0, 2.0),
-            (Family::FastRebound, Metric::PeakLoad | Metric::PitchDeg) => (0.0, 1.0),
-            (Family::FastRebound, Metric::HeaveMm) => (-0.5, 2.0),
-            (Family::FastRebound, Metric::YawDist) => (0.5, 2.0),
+            // Stiffer fast bump sends kerb impact into peak load; softer lets heave/pitch bounce into stops.
+            (Family::FastBump, Metric::PeakLoad) => (0.8, 2.0),
+            (Family::FastBump, Metric::AirtimeS | Metric::YawDist) => (0.2, 1.5),
+            (Family::FastBump, Metric::PitchDeg) => (-0.4, 2.0),
+            (Family::FastBump, Metric::HeaveMm) => (-0.6, 2.0),
+            // Stiffer fast rebound slows wheel droop after a kerb; softer loses rebound control.
+            (Family::FastRebound, Metric::AirtimeS) => (0.8, 2.0),
+            (Family::FastRebound, Metric::PeakLoad) => (0.0, 1.0),
+            (Family::FastRebound, Metric::PitchDeg) => (-0.5, 2.0),
+            (Family::FastRebound, Metric::HeaveMm) => (-0.8, 2.0),
+            (Family::FastRebound, Metric::YawDist) => (0.0, 1.5),
             (Family::Packers | Family::Spring, Metric::CvFront | Metric::CvRear) if same => (0.5, 1.5),
             (Family::Packers, Metric::PitchDeg) => (-0.5, 1.5),
             (Family::Packers, Metric::HeaveMm) => (-1.0, 1.5),
@@ -565,6 +571,9 @@ pub fn plan_dampers(input: &DamperInput<'_>) -> DamperPlan {
         for s in steps {
             let to = base[i] + s;
             if to < d.lo || to > d.hi {
+                continue;
+            }
+            if d.setting.family != Family::Packers && to < base[i] && d.share(to) < MIN_DAMPER_SHARE {
                 continue;
             }
             let mut idx = base.clone();
