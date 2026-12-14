@@ -1,10 +1,9 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "autosetup",
-  "version": "0.4.2",
   "identifier": "dev.autosetup.desktop",
   "build": {
-    "frontendDist": "../splash"
+    "frontendDist": "../../web"
   },
   "app": {
     "windows": [
@@ -16,12 +15,13 @@
         "height": 900,
         "minWidth": 1000,
         "minHeight": 640,
-        "backgroundColor": "#111214"
+        "backgroundColor": "#0f0f1a"
       }
     ],
     "security": {
       "csp": null
-    }
+    },
+    "withGlobalTauri": true
   },
   "bundle": {
     "active": true,
@@ -34,15 +34,25 @@
       "icons/128x128@2x.png",
       "icons/icon.ico"
     ],
-    "resources": {
-      "../../build/autosetup-server/": "server/"
-    },
     "windows": {
       "nsis": {
         "installMode": "currentUser"
       },
       "webviewInstallMode": {
         "type": "downloadBootstrapper"
+      }
+    },
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "",
+      "endpoints": [
+        "https://github.com/tempora/autosetup/releases/latest/download/latest.json"
+      ],
+      "requireSignedVersion": true,
+      "windows": {
+        "installMode": "passive"
       }
     }
   }

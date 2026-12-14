@@ -12,8 +12,11 @@
         "height": 900,
         "minWidth": 1000,
         "minHeight": 640,
-        "backgroundColor": "#111214"
+        "backgroundColor": "#0f0f1a"
       }
     ]
+  },
+  "bundle": {
+    "createUpdaterArtifacts": false
   }
 }

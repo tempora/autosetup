@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <mask id="apex-cut">
+      <rect width="1024" height="1024" fill="#ffffff" />
+      <circle cx="326" cy="296" r="144" fill="#000000" />
+    </mask>
+  </defs>
+  <!-- Transparent-background carved warm-cream stadium loop sized generously for the taskbar -->
+  <path
+    d="M 326 296 H 698 A 216 216 0 0 1 698 728 H 326 A 216 216 0 0 1 326 296 Z"
+    fill="none"
+    stroke="#efe8da"
+    stroke-width="112"
+    stroke-linejoin="round"
+    mask="url(#apex-cut)"
+  />
+  <!-- Vermilion apex dot -->
+  <circle cx="326" cy="296" r="94" fill="#ec5034" />
+</svg>

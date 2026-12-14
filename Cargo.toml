@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = ["crates/pitwall"]
+# The desktop app has its own lock file and target folder.
+exclude = ["desktop/src-tauri"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.90"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+thiserror = "2"
+toml = "1"
