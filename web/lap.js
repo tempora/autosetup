@@ -58,7 +58,7 @@ async function loadStintsNow(keep) {
  if (!S.session) { S.stints = []; S.lapA = S.lapB = null; refreshLap(); return; }
  S.stints = (await api(`/api/stints?session=${S.session.id}`)).stints;
  if (!keep) { S.a = S.b = null; }
- S.proposal = null;
+ S.proposal = null; S.feelTarget = null;
  await loadMap();
  pickDefaults();
  await loadLaps();

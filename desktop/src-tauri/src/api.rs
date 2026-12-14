@@ -180,9 +180,13 @@ pub fn call_with_progress(app: &Arc<App>, path: &str, body: Option<Value>, on_pr
         ("/api/lock", Some(b)) => {
             let stint: i64 = field(&b, "stint")?;
             let store = app.store();
-            let (base, _) = store.resolve_base(&file_of(&store, stint)?).map_err(err)?.ok_or("no proposal for this stint")?;
+            let file = file_of(&store, stint)?;
+            let (base, _) = store.resolve_base(&file).map_err(err)?.ok_or("no proposal for this stint")?;
             store.lock_fingerprint(&base).map_err(err)?;
-            store.set_sliders(&base.file_name, Sliders::default()).map_err(err)?;
+            store.set_sliders(&file, Sliders::default()).map_err(err)?;
+            if base.file_name != file {
+                store.set_sliders(&base.file_name, Sliders::default()).map_err(err)?;
+            }
             let tg = target_view(&store, stint).map_err(err)?.ok_or("no proposal for this stint")?;
             Ok(json!({"target": tg}))
         }
@@ -315,7 +319,7 @@ fn feedback(app: &App, stint: i64, axis: &str, value: f64) -> Reply {
     let store = app.store();
     let s = store.stint_by_id(stint).map_err(err)?.ok_or("no such stint")?;
     let span = CarClass::parse(&s.meta.car_class).feel_step().raw() * RANGE_STEPS;
-    let now: Sliders = store.effective_sliders(&s).map_err(err)?;
+    let now: Sliders = store.sliders(&s.file_name).map_err(err)?;
     store.set_sliders(&s.file_name, now.with(axis, Degrees::new(value.clamp(-span, span)))).map_err(err)?;
     let tg = target_view(&store, stint).map_err(err)?.ok_or("no proposal for this stint")?;
     Ok(json!({"target": tg}))
@@ -558,6 +562,11 @@ fn pack_write(app: &App, stint: i64, trims: &[Trim], prune: &[i64], force: &[i64
     if lock_fingerprint {
         store.lock_fingerprint(&p.base).map_err(err)?;
         store.set_sliders(&p.base.file_name, Sliders::default()).map_err(err)?;
+        if let Ok(file) = file_of(&store, stint) {
+            if file != p.base.file_name {
+                store.set_sliders(&file, Sliders::default()).map_err(err)?;
+            }
+        }
     }
     let report = store.prune(prune, force).map_err(err)?;
     let names = |v: &[PathBuf]| v.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).collect::<Vec<_>>();

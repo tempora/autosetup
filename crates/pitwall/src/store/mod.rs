@@ -634,8 +634,8 @@ impl Store {
         Ok(())
     }
 
-    // Explicit sliders row for a stint, if any.
-    fn own_sliders(&self, file_name: &str) -> Result<Option<Sliders>, StoreError> {
+    // The sliders set on a stint; centred when none are (each newly driven stint starts centred).
+    pub fn sliders(&self, file_name: &str) -> Result<Sliders, StoreError> {
         use crate::units::Degrees;
         let row = self
             .conn
@@ -643,45 +643,11 @@ impl Store {
                 Ok((r.get::<_, f64>(0)?, r.get::<_, f64>(1)?, r.get::<_, f64>(2)?))
             })
             .optional()?;
-        Ok(row.map(|(f, r, s)| Sliders { front: Degrees::new(f), rear: Degrees::new(r), fast: Degrees::new(s) }))
-    }
-
-    // The sliders set on a stint; centred when none are.
-    pub fn sliders(&self, file_name: &str) -> Result<Sliders, StoreError> {
-        Ok(self.own_sliders(file_name)?.unwrap_or_default())
-    }
-
-    // Sliders for a stint, inheriting the latest earlier stint's sliders for
-    // the same car and layout when this stint has no explicit row of its own.
-    pub fn effective_sliders(&self, stint: &StoredStint) -> Result<Sliders, StoreError> {
-        use crate::units::Degrees;
-        if let Some(s) = self.own_sliders(&stint.file_name)? {
-            return Ok(s);
-        }
-        let mut stmt = self.conn.prepare(
-            "select r.file_name, s.front, s.rear, s.fast
-             from recordings r left join sliders s on s.file_name = r.file_name
-             where r.metrics is not null and r.signature = ? and r.layout = ?
-             order by r.recorded_at nulls last, r.file_name",
-        )?;
-        let rows: Vec<(String, Option<f64>, Option<f64>, Option<f64>)> = stmt
-            .query_map([&stint.signature, &stint.meta.layout], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
-            .collect::<Result<_, _>>()?;
-        let upto = rows.iter().position(|(f, ..)| f == &stint.file_name).unwrap_or(rows.len());
-        for (_, f, r, s) in rows[..upto].iter().rev() {
-            if let (Some(f), Some(r), Some(s)) = (*f, *r, *s) {
-                return Ok(Sliders { front: Degrees::new(f), rear: Degrees::new(r), fast: Degrees::new(s) });
-            }
-        }
-        Ok(Sliders::default())
-    }
-
-    // Sliders for a proposal requested on `file_name` whose resolved base stint is `base`.
-    pub fn sliders_for(&self, file_name: &str, base: &StoredStint) -> Result<Sliders, StoreError> {
-        match self.own_sliders(file_name)? {
-            Some(s) => Ok(s),
-            None => self.effective_sliders(base),
-        }
+        Ok(row.map_or_else(Sliders::default, |(f, r, s)| Sliders {
+            front: Degrees::new(f),
+            rear: Degrees::new(r),
+            fast: Degrees::new(s),
+        }))
     }
 
     // -- locks ---------------------------------------------------------------
@@ -833,7 +799,7 @@ impl Store {
             let step = m.class.feel_step();
             (Some(cells.as_slice()), Sliders { front: step, rear: step, fast: crate::units::Degrees::ZERO })
         } else {
-            let sliders = self.sliders_for(file_name, &base)?;
+            let sliders = self.sliders(file_name)?;
             (fingerprint.as_ref().map(|f| f.cells.as_slice()), sliders)
         };
         let input = PlanInput {

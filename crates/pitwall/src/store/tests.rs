@@ -457,3 +457,31 @@ fn real_safe_trim_adds_understeer() {
     }
     assert!(planned > 0 && moved_any, "no Porsche stint gave a Safe trim to check");
 }
+
+#[test]
+fn newly_driven_stint_starts_with_centred_feel_sliders() {
+    use crate::opt::solve::Toggles;
+    use crate::opt::target::Sliders;
+    use crate::screens::setup::target_view;
+    use crate::units::Degrees;
+
+    let tmp = TempDir::new("sliders_reset");
+    let first_path = tmp.telemetry().join("Slalom_P_2026-11-13T16_00_00Z.duckdb");
+    let second_path = tmp.telemetry().join("Slalom_P_2026-11-13T16_30_00Z.duckdb");
+    write_recording(&first_path, 1.25);
+    write_recording(&second_path, 1.25);
+
+    let store = tmp.store();
+    let first = store.import(&first_path).unwrap();
+    let moved = Sliders { front: Degrees::new(-0.25), rear: Degrees::new(0.25), fast: Degrees::new(0.15) };
+    store.set_sliders(&first.file_name, moved).unwrap();
+    assert_eq!(store.sliders(&first.file_name).unwrap(), moved);
+
+    let second = store.import(&second_path).unwrap();
+    assert_eq!(store.sliders(&second.file_name).unwrap(), Sliders::default());
+    let tg = target_view(&store, second.id).unwrap().expect("target view for new stint");
+    assert_eq!((tg.front, tg.rear, tg.fast), (0.0, 0.0, 0.0));
+    let plan = store.plan_for(&second.file_name, Toggles::default()).unwrap().expect("plan for new stint");
+    assert_eq!(plan.proposal.target.sliders, Sliders::default());
+    assert_eq!(store.sliders(&first.file_name).unwrap(), moved, "earlier stint lost its saved sliders");
+}

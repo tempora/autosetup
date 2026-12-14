@@ -209,7 +209,7 @@ pub fn target_view(store: &Store, stint_id: i64) -> Result<Option<TargetView>, S
     let m = base.usable().expect("bases are usable");
     let cells = m.cells_off_kerb();
     let fingerprint = store.fingerprint(&base.signature)?;
-    let sliders = store.sliders_for(&asked.file_name, &base)?;
+    let sliders = store.sliders(&asked.file_name)?;
     let tg = BalanceTarget::new(m.class, &cells, fingerprint.as_ref().map(|f| f.cells.as_slice()), sliders);
     Ok(Some(target_from(&tg, m.class, base.signature)))
 }

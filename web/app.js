@@ -82,7 +82,7 @@ async function applyState(st) {
  importStamp = stamp;
  if (imported && S.session) {
   if (!S.history && S.live.session && S.live.session !== S.session.id) await openSession(S.live.session, false);
-  else await loadStints(true);
+  else { if (!S.history) S.from = null; await loadStints(true); }
  }
  if (imported && S.screen === "home") loadHome();
 }
