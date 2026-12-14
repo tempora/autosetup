@@ -5,8 +5,17 @@
    static-rake roll-centre shift), power-law tyre load sensitivity μ(Fz),
    aero balance with heave-pitch dynamic rake (corner + third springs),
    longitudinal load transfer, a smooth-min per-axle friction circle,
-   slow-damper transient pitch, fast-bump compliance, differential locking,
-   and wheelspin-gated traction control on exit.
+   slow-damper transient pitch, fast-bump compliance, a two-wheel rear axle
+   with a locking differential, and wheelspin-gated traction control on exit.
+
+   Rear axle (RearAxle term): each rear wheel carries its own vertical load and
+   friction circle.  The diff's locking force at the contact patch is
+   preload / TYRE_RADIUS_M plus the active ramp's share of the axle force; it
+   sends torque to the slower (inside) wheel until that wheel runs out of grip,
+   after which the spinning inside wheel hands drive to the outside wheel up to
+   the same lock.  The left/right drive difference is a yaw moment
+   Mz = (Fx_out − Fx_in)·t/2 (positive turns the car in), applied to the axle
+   balance through Fy_r = (m·a_y·a + Mz)/L, Fy_f = (m·a_y·b − Mz)/L.
 
    Sign conventions: positive understeer angle means understeer; positive rake
    means higher rear ride height; a_lon is + accelerating, − braking.  Under
@@ -64,6 +73,8 @@ const BUMPSTOP_FREE_MARGIN_MM: f64 = 18.0;
 const BUMPSTOP_FREE_SHARE: f64 = 0.15;
 const BUMPSTOP_ROLL_K: f64 = 2.0;
 const BUMPSTOP_GRIP_LOSS_G: f64 = 0.12;
+// Loaded rear tyre radius converting diff torque (Nm) into contact-patch force.
+const TYRE_RADIUS_M: f64 = 0.34;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct CornerState {
@@ -221,6 +232,7 @@ define_terms! {
     Packers => packers,
     FastBump => fast_bump,
     Tc => tc,
+    RearAxle => rear_axle,
 }
 
 impl Term {
@@ -237,6 +249,7 @@ impl Term {
         Term::Packers,
         Term::FastBump,
         Term::Tc,
+        Term::RearAxle,
     ];
 }
 
@@ -254,6 +267,7 @@ impl Terms {
         packers: false,
         fast_bump: false,
         tc: false,
+        rear_axle: false,
     };
 }
 
@@ -276,6 +290,8 @@ fn default_brake_bias_gain_deg() -> f64 { 0.40 }
 fn default_alon_lat_coupling() -> f64 { 0.15 }
 fn default_alon_ua_coupling() -> f64 { 0.32 }
 fn default_power_kw() -> f64 { 400.0 }
+fn default_diff_ramp_lock() -> f64 { 0.40 }
+fn default_engine_brake_g() -> f64 { 0.08 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct VehicleParams {
@@ -317,6 +333,12 @@ pub struct VehicleParams {
     pub aero_drag_rake_gain: f64,
     pub understeer_gain_deg: f64,
     pub diff_gain_deg: f64,
+    // Share of the axle drive (or engine-braking) force a fully closed ramp locks.
+    #[serde(default = "default_diff_ramp_lock")]
+    pub diff_ramp_lock: f64,
+    // Off-throttle engine braking at the rear axle (g) on turn-in.
+    #[serde(default = "default_engine_brake_g")]
+    pub engine_brake_g: f64,
     // Trail-braking balance sensitivity (deg per 10% front bias at 1.0 g decel).
     #[serde(default = "default_brake_bias_gain_deg")]
     pub brake_bias_gain_deg: f64,
@@ -374,6 +396,8 @@ impl VehicleParams {
             aero_drag_rake_gain: 0.010,
             understeer_gain_deg: 6.0,
             diff_gain_deg: 0.35,
+            diff_ramp_lock: 0.40,
+            engine_brake_g: 0.08,
             brake_bias_gain_deg: 0.40,
             damper_pitch_gain_deg: 0.14,
             packer_roll_gain: 0.04,
@@ -413,6 +437,8 @@ impl VehicleParams {
             aero_drag_rake_gain: 0.015,
             understeer_gain_deg: 5.0,
             diff_gain_deg: 0.30,
+            diff_ramp_lock: 0.40,
+            engine_brake_g: 0.08,
             brake_bias_gain_deg: 0.40,
             damper_pitch_gain_deg: 0.14,
             packer_roll_gain: 0.04,
@@ -458,6 +484,8 @@ impl VehicleParams {
             aero_drag_rake_gain: 0.015,
             understeer_gain_deg: 6.5,
             diff_gain_deg: 0.35,
+            diff_ramp_lock: 0.40,
+            engine_brake_g: 0.08,
             brake_bias_gain_deg: 0.45,
             damper_pitch_gain_deg: 0.18,
             packer_roll_gain: 0.04,
@@ -477,6 +505,37 @@ impl VehicleParams {
             CarClass::Lmp2Elms => Self::lmp2_elms_baseline(),
             CarClass::Hyper => Self::hyper_baseline(),
         }
+    }
+}
+
+// Rear wheel forces (N) from QssModel::rear_split.
+#[derive(Debug, Clone, Copy)]
+struct RearSplit {
+    fx_in: f64,
+    fx_out: f64,
+    cap_in: f64,
+    cap_out: f64,
+}
+
+impl RearSplit {
+    // Lateral force the two rear wheels can still carry beside their drive.
+    fn lateral(self) -> f64 {
+        let left = |cap: f64, fx: f64| {
+            let used = if cap > 0.0 { (fx.abs() / cap).min(MAX_LONG_UTILISATION) } else { 0.0 };
+            cap * (1.0 - used * used).sqrt()
+        };
+        left(self.cap_in, self.fx_in) + left(self.cap_out, self.fx_out)
+    }
+
+    #[inline]
+    fn delivered(self) -> f64 {
+        self.fx_in + self.fx_out
+    }
+
+    // Yaw moment (N·m) from uneven drive; positive turns the car in.
+    #[inline]
+    fn yaw_moment(self, track: f64) -> f64 {
+        0.5 * track * (self.fx_out - self.fx_in)
     }
 }
 
@@ -642,6 +701,40 @@ impl QssModel {
         mu * fz
     }
 
+    // Diff locking force (N at the contact patch) for a signed rear axle force:
+    // preload plus the power (fx > 0) or coast (fx < 0) ramp's share of |fx|.
+    fn diff_lock(&self, setup: &MechanicalSetup, fx: f64) -> f64 {
+        let preload_nm = setup.diff_preload_nm.unwrap_or(60.0 + 100.0 * (setup.diff_preload - 0.5)).max(0.0);
+        let ramp = if fx >= 0.0 { setup.diff_power } else { setup.diff_coast };
+        preload_nm / TYRE_RADIUS_M + self.params.diff_ramp_lock * (0.25 + 0.75 * ramp.clamp(0.0, 1.0)) * fx.abs()
+    }
+
+    /* Rear axle force fx (N, + drive, − engine braking) split across the inside
+       and outside rear wheels.  fz_rear is the axle's vertical load, dfz its
+       lateral transfer to the outside wheel, fy the simultaneous lateral force
+       the axle carries (shared by wheel grip).  */
+    fn rear_split(&self, setup: &MechanicalSetup, fz_rear: f64, dfz: f64, fy: f64, fx: f64) -> RearSplit {
+        let half = 0.5 * fz_rear.max(0.0);
+        let d = dfz.clamp(-half, half);
+        let cap = (self.tyre_fy(half - d), self.tyre_fy(half + d));
+        let share = cap.0 / (cap.0 + cap.1).max(1e-6);
+        let room = |c: f64, f: f64| (c * c - f.min(c).powi(2)).sqrt() * MAX_LONG_UTILISATION;
+        let room = (room(cap.0, fy.max(0.0) * share), room(cap.1, fy.max(0.0) * (1.0 - share)));
+        let lock = self.diff_lock(setup, fx);
+        let fx_half = 0.5 * fx.abs();
+        // Locking sends torque to the slower inside wheel (drive forward on power,
+        // less braking off throttle) until the wheel taking more runs out of room.
+        let (fx_in, fx_out) = if fx >= 0.0 && fx_half > room.0 {
+            let fx_in = room.0;
+            (fx_in, (fx - fx_in).min(fx_in + lock).min(room.1))
+        } else {
+            let limit = if fx >= 0.0 { room.0 } else { room.1 };
+            let dt = lock.min(2.0 * (limit - fx_half)).max(0.0);
+            (0.5 * (fx + dt), 0.5 * (fx - dt))
+        };
+        RearSplit { fx_in, fx_out, cap_in: cap.0, cap_out: cap.1 }
+    }
+
     // Longitudinal force per axle (N) for an effective longitudinal acceleration.
     fn axle_fx(&self, setup: &MechanicalSetup, a_lon: Gs, speed_ms: f64) -> Axle<f64> {
         let p = &self.params;
@@ -682,7 +775,14 @@ impl QssModel {
             let fy = (lateral_share * weight * a_lat_eff).min(MAX_LONG_UTILISATION * cap);
             (cap * cap - fy * fy).max(0.0).sqrt()
         };
-        let rear = left(fz_rear, 1.0 - lltd_front, 1.0 - p.static_front_weight, p.track_width.rear, cam_r_scale);
+        let rear = if self.terms.rear_axle {
+            // Full-throttle demand: the axle's grip, limited by the inside wheel and the lock.
+            let dfz = transfer * (1.0 - lltd_front) / p.track_width.rear;
+            let fy = (1.0 - p.static_front_weight) * weight * a_lat_eff;
+            self.rear_split(setup, fz_rear, dfz, fy, self.axle_max_fy(fz_rear, dfz)).delivered() * cam_r_scale
+        } else {
+            left(fz_rear, 1.0 - lltd_front, 1.0 - p.static_front_weight, p.track_width.rear, cam_r_scale)
+        };
         let front = left(fz_front, lltd_front, p.static_front_weight, p.track_width.front, 1.0);
         let drive_front = if setup.is_awd && speed_ms > AWD_DEPLOY_MS {
             p.drive_front_share.max(AWD_FRONT_DRIVE_SHARE)
@@ -714,7 +814,7 @@ impl QssModel {
     }
 
     fn diff_understeer(&self, setup: &MechanicalSetup, phase: CornerPhase) -> f64 {
-        if !self.terms.diff {
+        if !self.terms.diff || self.terms.rear_axle {
             return 0.0;
         }
         let g = self.params.diff_gain_deg;
@@ -838,6 +938,7 @@ impl MechanicalModel for QssModel {
         let bumpstop = self.bumpstop_engagement(setup, state);
         let lltd_front = self.lltd_with_bumpstops(setup, bumpstop);
         let combined = self.terms.friction_circle && state.phase != CornerPhase::Braking;
+        let fy_rear_demand = (1.0 - p.static_front_weight) * weight * ALAT_TRAC_COUPLING * state.a_lat.raw().max(0.0);
 
         // Longitudinal use of each axle is capped below its capacity: the driver
         // stayed on the road, so a model that underestimates grip must not
@@ -858,6 +959,11 @@ impl MechanicalModel for QssModel {
             let fz_rear = (fz_rear_static_aero + long_transfer).max(0.0);
             let vertical_front = fz_front / (fz_front + fz_rear).max(1e-6);
             let fx = if combined { self.axle_fx(setup, a_lon_eff, v) } else { Axle::new(0.0, 0.0) };
+            // Rear axle force through the diff: drive on power, engine braking off it.
+            let rear_force = (self.terms.rear_axle && state.phase != CornerPhase::Braking).then(|| match state.phase {
+                CornerPhase::Entry => -p.engine_brake_g * weight * (1.0 - p.drive_front_share),
+                _ => if a_lon_eff.raw() > 0.0 { fx.rear } else { 0.0 },
+            });
             let mut ay_g = 1.2;
             let mut cap_f = 1.2;
             let mut cap_r = 1.2;
@@ -866,8 +972,21 @@ impl MechanicalModel for QssModel {
                 let dfz_f = (total_lat_transfer * lltd_front) / p.track_width.front;
                 let dfz_r = (total_lat_transfer * (1.0 - lltd_front)) / p.track_width.rear;
 
-                cap_f = lateral_left(self.axle_max_fy(fz_front, dfz_f), fx.front) / (weight * p.static_front_weight);
-                cap_r = lateral_left(self.axle_max_fy(fz_rear, dfz_r), fx.rear) / (weight * (1.0 - p.static_front_weight));
+                let (fy_f, fy_r) = match rear_force {
+                    Some(fx_rear) => {
+                        let split = self.rear_split(setup, fz_rear, dfz_r, fy_rear_demand, fx_rear);
+                        let mz = split.yaw_moment(p.track_width.rear) / p.wheelbase_m.max(0.5);
+                        // Braking/turn-in keeps its brake share on the rear friction circle.
+                        let fy_r = if fx_rear < 0.0 { lateral_left(self.axle_max_fy(fz_rear, dfz_r), fx.rear) } else { split.lateral() };
+                        (lateral_left(self.axle_max_fy(fz_front, dfz_f), fx.front) + mz, fy_r - mz)
+                    }
+                    None => (
+                        lateral_left(self.axle_max_fy(fz_front, dfz_f), fx.front),
+                        lateral_left(self.axle_max_fy(fz_rear, dfz_r), fx.rear),
+                    ),
+                };
+                cap_f = fy_f / (weight * p.static_front_weight);
+                cap_r = fy_r / (weight * (1.0 - p.static_front_weight));
                 ay_g = 0.5 * ay_g + 0.5 * smooth_min(cap_f, cap_r, SMOOTH_MIN_K);
             }
             (ay_g, cap_f, cap_r, vertical_front)

@@ -65,6 +65,8 @@ macro_rules! knobs {
 knobs! {
     understeer_gain_deg in (0.5, 14.0),
     diff_gain_deg in (0.0, 1.5),
+    diff_ramp_lock in (0.0, 1.0),
+    engine_brake_g in (0.0, 0.25),
     mu_nominal in (1.2, 2.2),
     load_sensitivity in (0.06, 0.30),
     cg_height_m in (0.20, 0.60),
