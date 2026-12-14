@@ -1437,20 +1437,47 @@ fn fast_dampers_respect_minimum_floor_and_do_not_drain_on_single_stint() {
         .collect();
     assert!(fast_softened.is_empty(), "single stint slashed fast dampers on prior alone: {fast_softened:?}");
 
-    // Even with kerbs_unstable flagged, dampers near the bottom of their range never drop to 0 (soft).
+    // Even with kerbs_unstable flagged, fast dampers never drop to 0 (soft),
+    // while wide 50-click racks (e.g. Lamborghini) can still soften in the 10-20% range.
     let mut low = Case::new();
     for k in ["WM_FASTBUMP-W_FL", "WM_FASTBUMP-W_FR", "WM_FASTBUMP-W_RL", "WM_FASTBUMP-W_RR",
               "WM_FASTREBOUND-W_FL", "WM_FASTREBOUND-W_FR", "WM_FASTREBOUND-W_RL", "WM_FASTREBOUND-W_RR"] {
-        low.setup.set_value(k, 2);
+        low.setup.set_value(k, 1);
     }
     low.damper_history = vec![damper_stint(low.setup.clone(), &usual_damper_values())];
     low.flags.kerbs_unstable = true;
     let p = low.run();
     for c in &p.dampers.changes {
-        if c.setting.family != Family::Packers {
-            assert!(c.to >= 2, "damper softened below minimum floor: {c:?}");
+        if c.setting.is_fast() {
+            assert!(c.to >= 1, "fast damper softened to 0 (soft): {c:?}");
         }
     }
+
+    // Wide 50-click rack (0..=50) at click 9 (18%) must still be free to soften on kerbs_unstable
+    // with a rack-scaled step (up to 5 clicks, not cramped to 2).
+    let mut wide = Case::new();
+    let fb_wide = setup_from(&[
+        ("WM_FASTBUMP-W_FL", param(0, 51, 9)),
+        ("WM_FASTBUMP-W_FR", param(0, 51, 9)),
+        ("WM_FASTBUMP-W_RL", param(0, 51, 9)),
+        ("WM_FASTBUMP-W_RR", param(0, 51, 9)),
+    ]);
+    wide.setup.params.extend(fb_wide.params);
+    wide.damper_history = vec![damper_stint(wide.setup.clone(), &usual_damper_values())];
+    wide.flags.kerbs_unstable = true;
+    let pw = wide.run();
+    let fb_moves: Vec<i32> = pw
+        .dampers
+        .changes
+        .iter()
+        .filter(|c| c.setting.family == Family::FastBump)
+        .map(|c| c.to - c.from)
+        .collect();
+    assert!(
+        fb_moves.iter().any(|&d| d <= -3),
+        "50-click fast bump at 18% should step proportionally (expected <= -3 clicks), got {fb_moves:?}\n{:?}",
+        pw.dampers
+    );
 }
 
 #[test]

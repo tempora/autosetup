@@ -50,11 +50,11 @@ const MIN_P90_EVENTS: usize = 4;
 const KERB_MARGIN: f64 = 0.5;
 const KERB_WEIGHT: f64 = 0.5;
 const KERB_WEIGHT_UNSTABLE: f64 = 2.0;
-const MAX_CLICKS: i32 = 2;
+const MAX_CLICKS: i32 = 5;
 const MAX_PACKER_CLICKS: i32 = 2;
-// Never soften a bump or rebound damper below 20% of its range so the car
-// keeps enough damping to avoid bouncing off bumps and bumpstops.
-const MIN_DAMPER_SHARE: f64 = 0.20;
+// Keep fast dampers off the extreme bottom 5% of their rack (e.g. 0 (soft))
+// without blocking legitimate soft race settings like 1/11 or 9/50.
+const MIN_FAST_DAMPER_SHARE: f64 = 0.05;
 const MIN_GAIN: f64 = 0.1;
 const EXPLORE: f64 = 0.3;
 const EXPLORE_VALUES: usize = 3;
@@ -567,13 +567,14 @@ pub fn plan_dampers(input: &DamperInput<'_>) -> DamperPlan {
     for &i in &movable {
         let d = model.dims[i];
         let r = d.reach();
-        let steps: BTreeSet<i32> = [1, 2, r, -1, -2, -r].into_iter().filter(|s| s.abs() <= r).collect();
+        let half = (r / 2).max(1);
+        let steps: BTreeSet<i32> = [1, half, r, -1, -half, -r].into_iter().filter(|s| s.abs() <= r).collect();
         for s in steps {
             let to = base[i] + s;
             if to < d.lo || to > d.hi {
                 continue;
             }
-            if d.setting.family != Family::Packers && to < base[i] && d.share(to) < MIN_DAMPER_SHARE {
+            if d.setting.is_fast() && to < base[i] && d.share(to) < MIN_FAST_DAMPER_SHARE {
                 continue;
             }
             let mut idx = base.clone();
