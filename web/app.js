@@ -5,6 +5,7 @@ import {$, el, sv, loopPath, outlinePoints, fmtLap, fx, when, fmtStamp, api, ipc
  S, C, ICON, icon, heading, menu, seg, placeSegs} from "./state.js";
 import {loadStints, refreshLap, showLap, leaveLap, initLap} from "./lap.js";
 import {loadProposal, renderSetup} from "./setup.js";
+import {openGuide, firstRun} from "./guide.js";
 
 const SCREENS = ["home", "lap", "setup", "history", "driver", "settings"];
 
@@ -24,8 +25,8 @@ function show(screen) {
 }
 
 for (const b of document.querySelectorAll(".navlink[data-screen]")) b.onclick = () => { if (!b.disabled && !b.classList.contains("on")) show(b.dataset.screen); };
-$("more").onclick = e => menu(e.currentTarget, [["driver", "menu.driver"], ["settings", "menu.settings"], ["about", "menu.about"]].map(([v, k]) => ({v, label: t(k), on: S.screen === v})),
- v => v === "about" ? openAbout() : show(v));
+$("more").onclick = e => menu(e.currentTarget, [["driver", "menu.driver"], ["settings", "menu.settings"], ["guide", "menu.guide"], ["about", "menu.about"]].map(([v, k]) => ({v, label: t(k), on: S.screen === v})),
+ v => v === "about" ? openAbout() : v === "guide" ? openGuide(show, guideSession) : show(v));
 $("allhist").onclick = () => show("history");
 
 function renderNav() {
@@ -58,6 +59,12 @@ async function openSession(id, history) {
  S.a = S.b = null; S.proposal = null; S.from = null; S.status = ""; S.open = new Set();
  renderNav();
  await loadStints(false);
+}
+
+// The walkthrough shows Lap Analysis and Setup on the newest session when none is open.
+async function guideSession() {
+ if (S.session) return;
+ try { const s = (await api("/api/sessions")).sessions.filter(x => x.laps > 0).sort((a, b) => when(b.recorded_at).k.localeCompare(when(a.recorded_at).k))[0]; if (s) await openSession(s.id, true); } catch (e) {}
 }
 
 // ---------- the poll on /api/state (watcher, live session, updates) ----------
@@ -445,5 +452,6 @@ initLap();
  if (S.live.state === "live" && S.live.session) { await openSession(S.live.session, false); show("lap"); }
  else if (S.live.state === "live") show("lap");
  else show("home");
+ if (firstRun() && S.live.state !== "live") openGuide(show, guideSession);
  setInterval(refresh, 1000);
 })();

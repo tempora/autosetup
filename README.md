@@ -15,8 +15,8 @@ Drive a few laps, see where the car is actually limited, and write the next setu
 
 <table>
 <tr>
-<td><img src="docs/screenshots/setup.png" alt="Setup"></td>
 <td><img src="docs/screenshots/lap-analysis.png" alt="Lap Analysis"></td>
+<td><img src="docs/screenshots/setup.png" alt="Setup"></td>
 </tr>
 </table>
 
@@ -26,7 +26,7 @@ Drive a few laps, see where the car is actually limited, and write the next setu
 
 ## Install
 
-Download the Windows installer from [Releases](https://github.com/tempora/autosetup/releases/latest) and run it on Windows 10 or 11. Steam installs of Le Mans Ultimate are detected automatically (or point `AUTOSETUP_LMU_DIR` at a custom install folder). Enable native telemetry recording in LMU and drive a stint; finished outings are imported automatically as soon as you return to the garage, and future updates arrive signed in-app from GitHub Releases.
+Download the Windows installer from [Releases](https://github.com/tempora/autosetup/releases/latest) and run it on Windows 10 or 11. Steam installs of Le Mans Ultimate are detected automatically (or point `AUTOSETUP_LMU_DIR` at a custom install folder). Enable native telemetry recording in LMU and drive a stint; finished outings are imported automatically as soon as you return to the garage, and future updates arrive signed in-app from GitHub Releases. On first start a short walkthrough shows the loop of driving, reading the lap, setting the feel and writing the setup; it stays available under More → how to use.
 
 ## How it works
 
