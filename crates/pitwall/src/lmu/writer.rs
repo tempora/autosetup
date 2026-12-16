@@ -8,10 +8,11 @@
    CarSetup::set_value.  An unchanged setting keeps the recording's label; a
    changed one takes the label its car's scale has seen at the new index,
    and none when it has only been interpolated (the game ignores it).  The
-   file goes next to the template, under the lowest free revision of its
-   name, and never replaces an existing file.  `bytes_hash` is the content
-   hash of what was written, so later cleanup can tell a file still as
-   written from one edited in the garage.  */
+   file goes into the stint's resolved track folder (not the template's
+   folder, which may belong to another track where the car has a saved setup),
+   under the lowest free revision of its name, and never replaces an existing
+   file.  `bytes_hash` is the content hash of what was written, so later
+   cleanup can tell a file still as written from one edited in the garage.  */
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -19,9 +20,8 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 use crate::lmu::scales::CarScales;
-use crate::lmu::svm::{best_match, SvmError, SvmFile};
+use crate::lmu::svm::{best_match_in, next_free_name, SvmError, SvmFile};
 use crate::lmu::templates::{file_safe, render};
-use crate::lmu::svm::next_free_name;
 use crate::setup::{fnv1a64_hex, CarSetup};
 
 pub const MIN_TEMPLATE_SCORE: f64 = 0.5;
@@ -30,8 +30,8 @@ pub const MIN_TEMPLATE_SCORE: f64 = 0.5;
 pub enum WriteError {
     #[error("Save a setup of this car in the garage before driving: no saved setup matches it")]
     NoTemplate,
-    #[error("the template has no folder")]
-    NoFolder,
+    #[error("No LMU setup folder found for {0}; load the track in the garage once first")]
+    NoTrackFolder(String),
     #[error(transparent)]
     Svm(#[from] SvmError),
 }
@@ -88,34 +88,35 @@ pub fn slot_name(name: &str, fields: &HashMap<&str, String>, n: u32) -> String {
     file_safe(&if n > 1 && !name.contains("{n}") { format!("{base} {n}") } else { base })
 }
 
-/* Writes `proposed` next to the best-matching saved setup under the first
-   free revision of `name` (revision_name).  */
+/* Writes `proposed` into `folder` using the best-matching saved setup as
+   template, under the first free revision of `name` (revision_name).  */
 pub fn write_proposal(
     saved: &[SvmFile],
     driven: &CarSetup,
     proposed: &CarSetup,
     scales: &CarScales,
+    folder: &Path,
     name: &str,
     fields: &HashMap<&str, String>,
     notes: &str,
 ) -> Result<Written, WriteError> {
-    write_proposal_named(saved, driven, proposed, scales, |n| revision_name(name, fields, n), notes)
+    write_proposal_named(saved, driven, proposed, scales, folder, |n| revision_name(name, fields, n), notes)
 }
 
-/* Writes `proposed` next to the best-matching saved setup using `make_name(n)`
-   to pick the first free file name.  */
+/* Writes `proposed` into `folder` using the best-matching saved setup as
+   template and `make_name(n)` to pick the first free file name.  */
 pub fn write_proposal_named(
     saved: &[SvmFile],
     driven: &CarSetup,
     proposed: &CarSetup,
     scales: &CarScales,
+    folder: &Path,
     make_name: impl Fn(u32) -> String,
     notes: &str,
 ) -> Result<Written, WriteError> {
-    let (_, template) = best_match(driven, saved, MIN_TEMPLATE_SCORE).ok_or(WriteError::NoTemplate)?;
-    let folder = template.path.as_ref().and_then(|p| p.parent()).ok_or(WriteError::NoFolder)?.to_path_buf();
+    let (_, template) = best_match_in(driven, saved, MIN_TEMPLATE_SCORE, Some(folder)).ok_or(WriteError::NoTemplate)?;
     let (svm, changes, missing) = compose(template, driven, proposed, scales, notes);
-    let path = next_free_name(&folder, make_name);
+    let path = next_free_name(folder, make_name);
     let path = svm.write_new(&path)?;
     Ok(Written { path, template: template.path.clone(), changes, missing, bytes_hash: fnv1a64_hex(&svm.bytes()) })
 }
@@ -130,7 +131,7 @@ pub fn write_proposal_replace(
     target: &Path,
     notes: &str,
 ) -> Result<Written, WriteError> {
-    let (_, template) = best_match(driven, saved, MIN_TEMPLATE_SCORE).ok_or(WriteError::NoTemplate)?;
+    let (_, template) = best_match_in(driven, saved, MIN_TEMPLATE_SCORE, target.parent()).ok_or(WriteError::NoTemplate)?;
     let (svm, changes, missing) = compose(template, driven, proposed, scales, notes);
     let path = svm.write_replace(target)?;
     Ok(Written { path, template: template.path.clone(), changes, missing, bytes_hash: fnv1a64_hex(&svm.bytes()) })
