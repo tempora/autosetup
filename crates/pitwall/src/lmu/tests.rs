@@ -158,15 +158,15 @@ fn proposals_land_next_to_the_matching_template_under_a_free_name() {
     proposed.set_value("VM_REAR_ANTISWAY", 4);
     let fields: HashMap<&str, String> = [("track", "Monza".to_string())].into();
 
-    let a = write_proposal(&saved, &driven, &proposed, &CarScales::default(), "{track} {n}", &fields, "notes").unwrap();
-    let b = write_proposal(&saved, &driven, &proposed, &CarScales::default(), "{track} {n}", &fields, "notes").unwrap();
+    let a = write_proposal(&saved, &driven, &proposed, &CarScales::default(), &dir, "{track} {n}", &fields, "notes").unwrap();
+    let b = write_proposal(&saved, &driven, &proposed, &CarScales::default(), &dir, "{track} {n}", &fields, "notes").unwrap();
     assert_eq!(a.path, dir.join("Monza 1.svm"));
     assert_eq!(b.path, dir.join("Monza 2.svm"));
     assert_eq!(SvmFile::read(&a.path).unwrap().vm_values()["VM_REAR_ANTISWAY"].0, 4);
     assert_eq!(std::fs::read(&template_path).unwrap(), sample_bytes(), "the template is untouched");
 
     let other = setup(&[("VM_FRONT_ANTISWAY", 11, 9, "P9"), ("VM_REAR_ANTISWAY", 11, 9, "P9")]);
-    assert!(matches!(write_proposal(&saved, &other, &other, &CarScales::default(), WORK_NAME, &fields, ""), Err(WriteError::NoTemplate)));
+    assert!(matches!(write_proposal(&saved, &other, &other, &CarScales::default(), &dir, WORK_NAME, &fields, ""), Err(WriteError::NoTemplate)));
     assert!(match_score(&other, &saved[0]) < 0.5);
     let _ = std::fs::remove_dir_all(dir.parent().unwrap());
 }
@@ -367,7 +367,7 @@ mod local {
     fn real_install_builds_and_track_folders_resolve() {
         use crate::lmu::builds::installed_build;
         use crate::lmu::paths::{find_install, ENV_OVERRIDE};
-        use crate::lmu::tracks::guess_folder_in;
+        use crate::lmu::tracks::resolve_folder_in;
 
         assert!(std::env::var_os(ENV_OVERRIDE).is_none(), "unset {ENV_OVERRIDE} to test Steam discovery");
         let paths = find_install().expect("LMU install");
@@ -376,7 +376,7 @@ mod local {
         let build = installed_build(&paths).expect("Steam manifest with a build id");
         let history = BuildHistory::new([build.clone()]);
 
-        let mut tracks: std::collections::BTreeMap<String, Option<PathBuf>> = Default::default();
+        let mut tracks: std::collections::BTreeMap<(String, String), Option<PathBuf>> = Default::default();
         let (mut timed, mut current, mut total) = (0, 0, 0);
         for path in local_recordings() {
             let Ok(meta) = DuckDbRecording::open(&path).and_then(|r| r.metadata()) else { continue };
@@ -385,13 +385,13 @@ mod local {
                 timed += 1;
                 current += usize::from(history.build_at(t).is_some());
             }
-            tracks.entry(meta.track.clone()).or_insert_with(|| guess_folder_in(&meta.track, &paths.settings()));
+            tracks.entry((meta.track.clone(), meta.layout.clone())).or_insert_with(|| resolve_folder_in(&meta.track, &meta.layout, &paths.settings()));
         }
-        for (track, folder) in &tracks {
-            println!("{track:<40} -> {}", folder.as_ref().map_or("NONE".into(), |f| f.display().to_string()));
+        for ((track, layout), folder) in &tracks {
+            println!("{track:<36} | {layout:<38} -> {}", folder.as_ref().map_or("NONE".into(), |f| f.display().to_string()));
         }
         println!("{} at {}; build {} installed {}; {timed}/{total} recordings timed, {current} on this build", paths.root.display(), tel.display(), build.id, build.installed_at);
-        let unresolved: Vec<&String> = tracks.iter().filter(|(_, f)| f.is_none()).map(|(t, _)| t).collect();
+        let unresolved: Vec<&(String, String)> = tracks.iter().filter(|(_, f)| f.is_none()).map(|(t, _)| t).collect();
         assert!(unresolved.is_empty(), "tracks without a Settings folder: {unresolved:?}");
         assert_eq!(timed, total, "recordings without a RecordingTime");
     }

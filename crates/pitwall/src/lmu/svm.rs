@@ -266,11 +266,22 @@ pub fn read_settings(settings_dir: &Path) -> Vec<SvmFile> {
 
 // The saved setup that best matches `setup`, if any reaches `min_score`.
 pub fn best_match<'a>(setup: &CarSetup, saved: &'a [SvmFile], min_score: f64) -> Option<(f64, &'a SvmFile)> {
+    best_match_in(setup, saved, min_score, None)
+}
+
+// Like `best_match`, breaking score ties in favour of a template already inside `preferred_folder`.
+pub fn best_match_in<'a>(
+    setup: &CarSetup,
+    saved: &'a [SvmFile],
+    min_score: f64,
+    preferred_folder: Option<&Path>,
+) -> Option<(f64, &'a SvmFile)> {
+    let in_dir = |f: &SvmFile| preferred_folder.is_some_and(|dir| f.path.as_deref().and_then(Path::parent) == Some(dir));
     saved
         .iter()
         .map(|f| (match_score(setup, f), f))
         .filter(|(s, _)| *s >= min_score)
-        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .max_by(|(sa, fa), (sb, fb)| sa.total_cmp(sb).then_with(|| in_dir(fa).cmp(&in_dir(fb))))
 }
 
 // `<folder>/<name_at(n)>.svm` with the lowest revision n not yet taken.

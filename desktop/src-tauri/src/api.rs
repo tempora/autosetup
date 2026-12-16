@@ -4,15 +4,17 @@
 //! are the screen payloads from `pitwall::screens`; an error is a message.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
 use pitwall::chassis::CarClass;
 use pitwall::lmu::builds::format_recording_time;
+use pitwall::lmu::paths::LmuPaths;
 use pitwall::lmu::scales::model_of;
-use pitwall::lmu::svm::{best_match, next_free_name, SvmFile};
+use pitwall::lmu::svm::{best_match_in, next_free_name, SvmFile};
 use pitwall::lmu::templates::{car_name, feel_text, lap_text, render, short_track, short_tracks, FINAL_NAME, NOTES, WORK_NAME};
+use pitwall::lmu::tracks::resolve_folder_in;
 use pitwall::lmu::writer::{revision_name, slot_name, write_proposal, write_proposal_named, write_proposal_replace, WriteError, MIN_TEMPLATE_SCORE};
 use pitwall::metrics::METRICS_VERSION;
 use pitwall::opt::pack::Trim;
@@ -154,7 +156,8 @@ pub fn call_with_progress(app: &Arc<App>, path: &str, body: Option<Value>, on_pr
             let mut out = to_json(&p)?;
             // What writing would produce: the file name and garage notes, or why it cannot.
             if !p.changes.is_empty() {
-                let d = draft(&store, &saved, &p)?;
+                let settings_dir = app.paths.as_ref().map(LmuPaths::settings);
+                let d = draft(settings_dir.as_deref(), &store, &saved, &p)?;
                 match &d.file {
                     Ok(f) => out["target"] = json!({"file": f.file_name().map(|n| n.to_string_lossy().into_owned()), "notes": d.notes}),
                     Err(why) => out["error"] = json!(why),
@@ -447,7 +450,7 @@ struct Draft {
     file_fields: HashMap<&'static str, String>,
     notes: String,
     single_slot: bool,
-    // Latest untouched working file in the template folder when single_working_slot is enabled.
+    // Latest untouched working file in the track folder when single_working_slot is enabled.
     replace: Option<(i64, PathBuf)>,
     // Where it would be written, or why it cannot be.
     file: Result<PathBuf, String>,
@@ -463,8 +466,8 @@ fn reusable_slot(store: &Store, base: &StoredStint, folder: Option<&PathBuf>) ->
         .map(|c| (c.id, c.path)))
 }
 
-fn draft(store: &Store, saved: &[SvmFile], p: &ProposalPayload) -> Result<Draft, String> {
-    let naming = Naming::of(store, saved, &p.base)?;
+fn draft(settings_dir: Option<&Path>, store: &Store, saved: &[SvmFile], p: &ProposalPayload) -> Result<Draft, String> {
+    let naming = Naming::of(settings_dir, store, saved, &p.base)?;
     let tg = &p.plan.target;
     let changes = changes_text(&p.changes);
     let feel = feel_text(tg.front, tg.rear, tg.fast);
@@ -473,7 +476,7 @@ fn draft(store: &Store, saved: &[SvmFile], p: &ProposalPayload) -> Result<Draft,
     let name = templates.get("name").map_or(WORK_NAME, String::as_str).to_string();
     let notes = render(templates.get("notes").map_or(NOTES, String::as_str), &naming.fields(false, &feel, &changes, ""));
     let file_fields = naming.fields(true, &feel, &changes, "");
-    let replace = if single_slot { reusable_slot(store, &p.base, naming.folder.as_ref())? } else { None };
+    let replace = if single_slot { reusable_slot(store, &p.base, naming.folder.as_ref().ok())? } else { None };
     let file = match (&replace, single_slot) {
         (Some((_, path)), true) => Ok(path.clone()),
         (None, true) => naming.file_slot(&name, &file_fields),
@@ -522,7 +525,8 @@ fn pack_view(app: &App, stint: i64) -> Reply {
     let p = pack_with(&store, stint, |sig| app.scales_of(&store, sig, &saved, stamp))
         .map_err(err)?
         .ok_or("no such stint")?;
-    let naming = Naming::of(&store, &saved, &p.base)?;
+    let settings_dir = app.paths.as_ref().map(LmuPaths::settings);
+    let naming = Naming::of(settings_dir.as_deref(), &store, &saved, &p.base)?;
     let templates: HashMap<String, String> = store.setting("templates").map_err(err)?.unwrap_or_default();
     let cleanup_working: bool = store.setting("cleanup_working").map_err(err)?.unwrap_or(true);
     let name = templates.get("final").map_or(FINAL_NAME, String::as_str);
@@ -539,7 +543,7 @@ fn pack_view(app: &App, stint: i64) -> Reply {
     Ok(json!({"stint": p.stint_id, "trims": trims, "working": working, "cleanup_working": cleanup_working}))
 }
 
-/* Writes the chosen trims as final setups next to the car's saved setup,
+/* Writes the chosen trims as final setups into the stint's track Settings folder,
    then deletes the chosen working setups (pitwall::store::Store::prune).  */
 fn pack_write(app: &App, stint: i64, trims: &[Trim], prune: &[i64], force: &[i64], lock_fingerprint: bool) -> Reply {
     let (stamp, saved) = app.saved_setups_stamped();
@@ -547,15 +551,17 @@ fn pack_write(app: &App, stint: i64, trims: &[Trim], prune: &[i64], force: &[i64
     let p = pack_with(&store, stint, |sig| app.scales_of(&store, sig, &saved, stamp))
         .map_err(err)?
         .ok_or("no such stint")?;
-    let naming = Naming::of(&store, &saved, &p.base)?;
+    let settings_dir = app.paths.as_ref().map(LmuPaths::settings);
+    let naming = Naming::of(settings_dir.as_deref(), &store, &saved, &p.base)?;
     let templates: HashMap<String, String> = store.setting("templates").map_err(err)?.unwrap_or_default();
     let name = templates.get("final").map_or(FINAL_NAME, String::as_str);
     let notes_tpl = templates.get("notes").map_or(NOTES, String::as_str);
     let mut written = Vec::new();
     for t in p.trims.iter().filter(|t| trims.contains(&t.trim)) {
+        let folder = naming.folder.as_ref().map_err(String::clone)?;
         let changes = changes_text(&t.changes);
         let notes = format!("{}. {}", t.label, render(notes_tpl, &naming.fields(false, "", &changes, t.label)));
-        let w = write_proposal(&saved, &p.base.meta.setup, &t.setup, &p.scales, name, &naming.fields(true, "", &changes, t.label), &notes).map_err(err)?;
+        let w = write_proposal(&saved, &p.base.meta.setup, &t.setup, &p.scales, folder, name, &naming.fields(true, "", &changes, t.label), &notes).map_err(err)?;
         store.record_written(&p.base, &w, &t.setup, SetupRole::Final, Some(t.label)).map_err(err)?;
         written.push(w.path.file_name().map(|n| n.to_string_lossy().into_owned()));
     }
@@ -582,14 +588,20 @@ struct Naming {
     stint: String,
     best: Option<f64>,
     build: String,
-    // The folder of the saved setup writes take as template.
-    folder: Option<PathBuf>,
+    // The stint's resolved Settings track folder, or why writing cannot target one.
+    folder: Result<PathBuf, String>,
 }
 
 impl Naming {
-    fn of(store: &Store, saved: &[SvmFile], base: &StoredStint) -> Result<Self, String> {
-        let template = best_match(&base.meta.setup, saved, MIN_TEMPLATE_SCORE).map(|(_, f)| f);
+    fn of(settings_dir: Option<&Path>, store: &Store, saved: &[SvmFile], base: &StoredStint) -> Result<Self, String> {
+        let track_folder = settings_dir.and_then(|d| resolve_folder_in(&base.meta.track, &base.meta.layout, d));
+        let template = best_match_in(&base.meta.setup, saved, MIN_TEMPLATE_SCORE, track_folder.as_deref()).map(|(_, f)| f);
         let same_place = store.stint_ids_of(&base.signature, &base.meta.layout).map_err(err)?;
+        let folder = match (template, track_folder) {
+            (None, _) => Err(WriteError::NoTemplate.to_string()),
+            (Some(_), Some(dir)) => Ok(dir),
+            (Some(_), None) => Err(WriteError::NoTrackFolder(base.meta.track.clone()).to_string()),
+        };
         Ok(Self {
             track: short_track(&base.meta.track).to_string(),
             car: template.and_then(|f| model_of(&f.vehicle_class())).as_deref().map(car_name).unwrap_or_default(),
@@ -598,7 +610,7 @@ impl Naming {
             stint: same_place.iter().position(|&id| id == base.id).map_or_else(String::new, |i| (i + 1).to_string()),
             best: base.usable().and_then(|m| lap_rows(m).into_iter().filter(|l| l.complete && !l.in_pits).map(|l| l.time).min_by(f64::total_cmp)),
             build: store.builds().map_err(err)?.current().map(|b| b.id.clone()).unwrap_or_default(),
-            folder: template.and_then(|f| f.path.as_ref()).and_then(|p| p.parent()).map(PathBuf::from),
+            folder,
         })
     }
 
@@ -620,17 +632,17 @@ impl Naming {
 
     // Where a write of `name` would go, or why it cannot be written.
     fn file(&self, name: &str, fields: &HashMap<&'static str, String>) -> Result<PathBuf, String> {
-        let folder = self.folder.as_ref().ok_or_else(|| WriteError::NoTemplate.to_string())?;
+        let folder = self.folder.as_ref().map_err(String::clone)?;
         Ok(next_free_name(folder, |n| revision_name(name, fields, n)))
     }
 
     fn file_slot(&self, name: &str, fields: &HashMap<&'static str, String>) -> Result<PathBuf, String> {
-        let folder = self.folder.as_ref().ok_or_else(|| WriteError::NoTemplate.to_string())?;
+        let folder = self.folder.as_ref().map_err(String::clone)?;
         Ok(next_free_name(folder, |n| slot_name(name, fields, n)))
     }
 }
 
-/* Writes the proposal shown for `stint` next to its car's saved setup,
+/* Writes the proposal shown for `stint` into its track's Settings folder,
    unless it changed since (its signature differs) or has no changes.  */
 fn write(app: &App, stint: i64, signature: &str) -> Reply {
     let (stamp, saved) = app.saved_setups_stamped();
@@ -644,8 +656,10 @@ fn write(app: &App, stint: i64, signature: &str) -> Reply {
     if p.changes.is_empty() {
         return Err("Nothing to change".into());
     }
-    let d = draft(&store, &saved, &p)?;
-    d.file.as_ref().map_err(String::clone)?;
+    let settings_dir = app.paths.as_ref().map(LmuPaths::settings);
+    let d = draft(settings_dir.as_deref(), &store, &saved, &p)?;
+    let target = d.file.as_ref().map_err(String::clone)?;
+    let folder = target.parent().ok_or_else(|| WriteError::NoTrackFolder(p.base.meta.track.clone()).to_string())?;
     let written = match (&d.replace, d.single_slot) {
         (Some((old_id, target)), true) => {
             let w = write_proposal_replace(&saved, &p.base.meta.setup, &p.proposed, &p.scales, target, &d.notes).map_err(err)?;
@@ -653,12 +667,12 @@ fn write(app: &App, stint: i64, signature: &str) -> Reply {
             w
         }
         (None, true) => {
-            let w = write_proposal_named(&saved, &p.base.meta.setup, &p.proposed, &p.scales, |n| slot_name(&d.name, &d.file_fields, n), &d.notes).map_err(err)?;
+            let w = write_proposal_named(&saved, &p.base.meta.setup, &p.proposed, &p.scales, folder, |n| slot_name(&d.name, &d.file_fields, n), &d.notes).map_err(err)?;
             store.record_written(&p.base, &w, &p.proposed, SetupRole::Working, None).map_err(err)?;
             w
         }
         _ => {
-            let w = write_proposal(&saved, &p.base.meta.setup, &p.proposed, &p.scales, &d.name, &d.file_fields, &d.notes).map_err(err)?;
+            let w = write_proposal(&saved, &p.base.meta.setup, &p.proposed, &p.scales, folder, &d.name, &d.file_fields, &d.notes).map_err(err)?;
             store.record_written(&p.base, &w, &p.proposed, SetupRole::Working, None).map_err(err)?;
             w
         }
